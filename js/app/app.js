@@ -980,6 +980,8 @@ function App() {
           is kept only as a one-time migration source for people who used the
           app before this separation existed. ------------------------------- */
     const loadedIdentityRef = useRef(null); // uid of whichever identity's data is currently in state, or "guest"
+    const syncedIdentityRef = useRef(null); // uid whose cloud copy was pulled this session — so a cached-first open still syncs once auth confirms the same account
+    const pendingChangesRef = useRef(0); // mirrors pendingChanges (state) for the auth callback, which keeps the first render's closure
     const applyUserData = useCallback((data) => {
         const d = data || {};
         setTransactions(d.transactions || []);
@@ -1143,6 +1145,7 @@ function App() {
     const [searchSeed, setSearchSeed] = useState(null);
     const [isOnline, setIsOnline] = useState(typeof navigator === "undefined" || navigator.onLine !== false);
     const [pendingChanges, setPendingChanges] = useState(0);
+    useEffect(() => { pendingChangesRef.current = pendingChanges; }, [pendingChanges]);
     const cloudPushTimer = useRef(null);
     const suppressNextPush = useRef(false);
     const localUpdatedAtRef = useRef(0);
@@ -1316,11 +1319,88 @@ function App() {
         }
         return null;
     }, []);
+    // Which account's saved data should this device show before Firebase
+    // reports the session? Prefer the remembered last UID; if that pointer
+    // is missing (it is only saved when auth resolves, so closing the app
+    // before that — or an interrupted first run — leaves it unset), fall
+    // back to the one saved account on this device. Without this fallback
+    // an offline open showed an empty guest screen even though the data
+    // was sitting on the phone.
+    const findCachedIdentity = useCallback(async () => {
+        try {
+            const r = await window.storage.get(LAST_UID_KEY);
+            if (r && r.value)
+                return r.value;
+        }
+        catch (e) { }
+        try {
+            const list = await window.storage.list("hisabkhata-data-v1:");
+            const keys = (list && list.keys) || [];
+            const uids = keys.map((k) => k.slice("hisabkhata-data-v1:".length)).filter((u) => u && u !== "guest");
+            if (uids.length > 0)
+                return uids[0];
+        }
+        catch (e) { }
+        return null;
+    }, []);
+    // Shows one account's saved local data at once (offline status), without
+    // waiting for Firebase — the screen the user should see on an offline
+    // open. Returns false when there was nothing to show.
+    const showCachedIdentity = useCallback(async (uid) => {
+        if (!uid || uid === loadedIdentityRef.current)
+            return false;
+        const localData = await loadIdentityData(uid);
+        if (!localData)
+            return false;
+        setLoaded(false);
+        applyUserData(null);
+        loadedIdentityRef.current = uid;
+        applyUserData(localData);
+        setSyncStatus("offline");
+        setLoaded(true);
+        return true;
+    }, [applyUserData, loadIdentityData]);
+    // Pulls the cloud copy for a signed-in user and applies it; if the cloud
+    // has nothing yet but this device has local data, pushes the local data
+    // up instead. Marks the identity as synced for this session.
+    const pullCloudFor = useCallback(async (fbUser) => {
+        try {
+            setSyncStatus("syncing");
+            const cloudData = await window.FB.loadCloudData(fbUser.uid);
+            if (cloudData) {
+                applyUserData(cloudData);
+                window.storage.set(userDataKey(fbUser.uid), JSON.stringify(cloudData)).catch(() => { });
+            }
+            else {
+                const localData = await loadIdentityData(fbUser.uid);
+                if (localData) {
+                    // first time this account has synced from this device —
+                    // push its existing local data up rather than losing it
+                    await window.FB.saveCloudData(fbUser.uid, localData);
+                }
+            }
+            setSyncStatus("synced");
+            setLastSyncedAt(Date.now());
+            syncedIdentityRef.current = fbUser.uid;
+            return true;
+        }
+        catch (e) {
+            setSyncStatus("error");
+            return false;
+        }
+    }, [applyUserData, loadIdentityData]);
     const settleIdentity = useCallback(async (fbUser) => {
         const newIdentity = fbUser ? fbUser.uid : "guest";
         if (newIdentity === loadedIdentityRef.current) {
-            // same identity re-announced (token refresh etc) — nothing to reset
+            // same identity re-announced (token refresh etc) — nothing to reset,
+            // but if this open only showed its CACHED data so far, pull the
+            // cloud copy now so the screen doesn't stay stale. Skipped when
+            // there are unsynced local edits (those push up instead — a pull
+            // here could overwrite them with the older cloud copy).
             setUser(fbUser);
+            if (fbUser && syncedIdentityRef.current !== newIdentity && pendingChangesRef.current === 0) {
+                await pullCloudFor(fbUser);
+            }
             return;
         }
         // switching identity: clear the screen's data BEFORE loading anything
@@ -1329,6 +1409,7 @@ function App() {
         setLoaded(false);
         applyUserData(null);
         loadedIdentityRef.current = newIdentity;
+        syncedIdentityRef.current = null;
         // remember who this device last signed in as, so the next open can
         // show their saved data at once — even before Firebase is ready.
         if (fbUser)
@@ -1337,31 +1418,14 @@ function App() {
         applyUserData(localData);
         if (fbUser) {
             setUser(fbUser);
-            try {
-                setSyncStatus("syncing");
-                const cloudData = await window.FB.loadCloudData(fbUser.uid);
-                if (cloudData) {
-                    applyUserData(cloudData);
-                    window.storage.set(userDataKey(newIdentity), JSON.stringify(cloudData)).catch(() => { });
-                }
-                else if (localData) {
-                    // first time this Google account has synced from this device —
-                    // push its existing local data up rather than losing it
-                    await window.FB.saveCloudData(fbUser.uid, localData);
-                }
-                setSyncStatus("synced");
-                setLastSyncedAt(Date.now());
-            }
-            catch (e) {
-                setSyncStatus("error");
-            }
+            await pullCloudFor(fbUser);
         }
         else {
             setUser(null);
             setSyncStatus("offline");
         }
         setLoaded(true);
-    }, [applyUserData, loadIdentityData]);
+    }, [applyUserData, loadIdentityData, pullCloudFor]);
     useEffect(() => {
         let mounted = true;
         let unsub = null;
@@ -1401,34 +1465,44 @@ function App() {
                 return;
             const attach = () => {
                 unsub = window.FB.onAuthChange((fbUser) => {
-                    settleIdentity(fbUser);
+                    if (fbUser) {
+                        settleIdentity(fbUser);
+                        return;
+                    }
+                    // Firebase says "no session" — but offline that can just
+                    // mean the session couldn't be restored, not a real
+                    // sign-out. If this device still has the last account's
+                    // saved data, keep showing it instead of wiping to an
+                    // empty guest screen. (A deliberate sign-out deletes
+                    // LAST_UID_KEY first, so it still lands on guest.)
+                    (async () => {
+                        const cachedUid = await findCachedIdentity();
+                        if (cachedUid && cachedUid === loadedIdentityRef.current) {
+                            setUser(null);
+                            setSyncStatus("offline");
+                            setLoaded(true);
+                        }
+                        else if (cachedUid) {
+                            await showCachedIdentity(cachedUid);
+                        }
+                        else {
+                            settleIdentity(null);
+                        }
+                    })();
                 });
             };
+            // Show the last account's saved data at once, before Firebase
+            // reports the session — whether the SDK is already loaded or
+            // still on its way. Without this, an offline open that can't
+            // restore the session shows an empty guest screen even though
+            // the data is sitting on the phone.
+            const cachedUid = await findCachedIdentity();
+            const showedCached = cachedUid ? await showCachedIdentity(cachedUid) : false;
             if (window.FB) {
                 attach();
             }
             else {
-                // Firebase not ready yet (still loading, or offline) —
-                // don't settle as guest with empty data: show the last
-                // account's saved data first if we know it, and upgrade
-                // once Firebase reports the real session.
-                let lastUid = null;
-                try {
-                    const r = await window.storage.get(LAST_UID_KEY);
-                    if (r && r.value)
-                        lastUid = r.value;
-                }
-                catch (e) { }
-                if (lastUid && lastUid !== loadedIdentityRef.current) {
-                    setLoaded(false);
-                    applyUserData(null);
-                    loadedIdentityRef.current = lastUid;
-                    const localData = await loadIdentityData(lastUid);
-                    applyUserData(localData);
-                    setSyncStatus("offline");
-                    setLoaded(true);
-                }
-                else {
+                if (!showedCached) {
                     await settleIdentity(null);
                 }
                 window.addEventListener("fb-ready", attach, { once: true });
