@@ -429,12 +429,21 @@ function TransferForm({ initial, onClose, onSave, onDelete, onCheckBalance, onCh
     const [time, setTime] = useState((initial === null || initial === void 0 ? void 0 : initial.time) || nowTimeStr());
     const [note, setNote] = useState((initial === null || initial === void 0 ? void 0 : initial.note) || "");
     const [err, setErr] = useState("");
+    const parseSel = (sel) => sel.startsWith("a:") ? { accountId: sel.slice(2) } : { method: sel.slice(2) };
+    const selLabel = (sel) => {
+        const p = parseSel(sel);
+        if (p.accountId)
+            return ((userAccounts || []).find((a) => a.id === p.accountId) || {}).name || p.accountId;
+        return methodLabel(p.method);
+    };
     // সম্পাদনার সময় এই স্থানান্তরের নিজের আগের প্রভাব বাদ দিয়ে হিসাব হয় —
     // নইলে পুরনো ডেবিট নতুন অঙ্কের সঙ্গে দু'বার গোনা হতো (লাইভ ও সংরক্ষণ — দুই যাচাইতেই)।
     const excludeId = (initial === null || initial === void 0 ? void 0 : initial.id) || null;
     // লাইভ সতর্কতা: সংরক্ষণ চাপলে যে ব্যালেন্স যাচাই হয়, সেটাই প্রতিটি
     // অক্ষর লিখলেই মূল্যায়ন হয় — তাই সতর্কতা টাইপ করার সাথে সাথেই আসে।
     // সংরক্ষণ বোতাম আগের মতোই আটকায়; এটা শুধু সতর্কতাটা আগে দেখায়।
+    // (parseSel/selLabel-এর নিচে রাখা হয়েছে — ওপরে রাখলে টাইপ করার
+    // সময়ই ক্র্যাশ করত, কারণ useMemo-র ভেতর থেকে ওগুলো তখনো তৈরি হয়নি।)
     const liveErr = useMemo(() => {
         const num = parseFloat(amount);
         if (!num || num <= 0)
@@ -450,13 +459,6 @@ function TransferForm({ initial, onClose, onSave, onDelete, onCheckBalance, onCh
         return "";
     }, [amount, fromSel, excludeId, onCheckBalance, onCheckDynamicBalance, userAccounts]);
     const shownErr = err || liveErr;
-    const parseSel = (sel) => sel.startsWith("a:") ? { accountId: sel.slice(2) } : { method: sel.slice(2) };
-    const selLabel = (sel) => {
-        const p = parseSel(sel);
-        if (p.accountId)
-            return ((userAccounts || []).find((a) => a.id === p.accountId) || {}).name || p.accountId;
-        return methodLabel(p.method);
-    };
     const handleSave = () => {
         const num = parseFloat(amount);
         if (!num || num <= 0) {
