@@ -2843,7 +2843,11 @@ function Dashboard({ transactions, ledger, walletTotal, dynamicAccounts, userAcc
     const safeSpendToday = budget > 0 ? Math.max(0, budgetLeft / daysLeftInMonth) : null;
     const monthPctElapsed = Math.round((dayOfMonth / daysInThisMonth) * 100);
     const dailyAvgSoFar = dayOfMonth > 0 ? stats.monthExpense / dayOfMonth : 0;
-    const forecastMonthExpense = dailyAvgSoFar * daysInThisMonth;
+    // মাস শেষের পূর্বাভাস: বর্তমান ব্যালান্স থেকে বাকি দিনের গড় খরচ বাদ দেওয়া।
+    // (আগে এ পর্যন্ত আয় থেকে পুরো মাসের পূর্বাভাস-খরচ বাদ দেওয়া হতো, তাই
+    // ৩২,০৯৪৳ ব্যালান্স থাকতেও −৩৫,৯৮৬৳ দেখাত।)
+    const daysRemainingInMonth = daysInThisMonth - dayOfMonth;
+    const forecastMonthEndBalance = availableBalance - dailyAvgSoFar * daysRemainingInMonth;
     const momChangePct = stats.lastMonthExpense > 0
         ? Math.round(((stats.monthExpense - stats.lastMonthExpense) / stats.lastMonthExpense) * 100)
         : null;
@@ -2896,8 +2900,10 @@ function Dashboard({ transactions, ledger, walletTotal, dynamicAccounts, userAcc
     // simple 0-100 heuristic: savings rate (40pts) + budget adherence (35pts) + debt-free-ness (25pts)
     const healthScore = useMemo(() => {
         let score = 50;
-        if (stats.monthIncome > 0) {
-            const savingRate = monthSavings / stats.monthIncome;
+        // আয় খুব ছোট হলে সঞ্চয়ের হার অর্থহীন হয়ে যায় (৩০০৳ আয়ে −৬৮০% হার),
+        // তাই ১,০০০৳-এর কম আয়ে সঞ্চয়-উপাদান ধরা হয় না; হার [-১, ১]-এ আটকানো।
+        if (stats.monthIncome >= 1000) {
+            const savingRate = Math.max(-1, Math.min(1, monthSavings / stats.monthIncome));
             score += Math.max(-25, Math.min(25, Math.round(savingRate * 50)));
         }
         if (budget > 0) {
@@ -3144,7 +3150,7 @@ function Dashboard({ transactions, ledger, walletTotal, dynamicAccounts, userAcc
         React.createElement("div", { style: styles.savingsCard },
             React.createElement("div", { style: styles.savingsRow },
                 React.createElement("span", { style: styles.statLabel }, "\u098F\u0987 \u0997\u09A4\u09BF\u09A4\u09C7 \u099A\u09B2\u09B2\u09C7 \u09AE\u09BE\u09B8 \u09B6\u09C7\u09B7\u09C7 \u09A5\u09BE\u0995\u09AC\u09C7 (\u0986\u09A8\u09C1\u09AE\u09BE\u09A8\u09BF\u0995)"),
-                React.createElement("span", { style: { fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color: "var(--hk-text-muted-2)" } }, formatTaka(stats.monthIncome - forecastMonthExpense, { sign: true })))),
+                React.createElement("span", { style: { fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, color: "var(--hk-text-muted-2)" } }, formatTaka(forecastMonthEndBalance, { sign: true })))),
         React.createElement("div", { style: styles.walletSectionHeader },
             React.createElement("div", { style: styles.sectionTitle }, "\u0986\u09AE\u09BE\u09B0 \u099F\u09BE\u0995\u09BE"),
             React.createElement("div", { style: styles.walletHeaderActions },
@@ -3248,13 +3254,13 @@ function PulseBars({ income, expense, savings }) {
     const rows = [
         { label: "আয়", value: income, color: "var(--hk-success-mid)" },
         { label: "ব্যয়", value: expense, color: "var(--hk-danger-mid)" },
-        { label: "সঞ্চয়", value: Math.abs(savings), color: "var(--hk-gold)" },
+        { label: "সঞ্চয়", value: savings, color: "var(--hk-gold)" },
     ];
     return (React.createElement("div", { style: styles.ieBarWrap }, rows.map((r) => (React.createElement("div", { key: r.label, style: styles.ieBarRow },
         React.createElement("span", { style: styles.ieBarLabel }, r.label),
         React.createElement("div", { style: styles.ieBarTrack },
-            React.createElement("div", { style: Object.assign(Object.assign({}, styles.ieBarFill), { width: `${(r.value / max) * 100}%`, background: r.color }) })),
-        React.createElement("span", { style: styles.ieBarVal }, formatTaka(r.value)))))));
+            React.createElement("div", { style: Object.assign(Object.assign({}, styles.ieBarFill), { width: `${(Math.abs(r.value) / max) * 100}%`, background: r.color }) })),
+        React.createElement("span", { style: styles.ieBarVal }, formatTaka(r.value, { sign: r.value < 0 })))))));
 }
 function IncomeExpenseBarChart({ income, expense }) {
     const max = Math.max(income, expense, 1);

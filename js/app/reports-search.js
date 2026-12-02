@@ -150,7 +150,7 @@ function MonthlyReviewModal({ data, onClose }) {
         lines.push(`${monthLabel}-এর হিসাব`);
         lines.push(`মোট আয়: ${formatTaka(income)}`);
         lines.push(`মোট ব্যয়: ${formatTaka(expense)}`);
-        lines.push(`সঞ্চয়: ${formatTaka(savings)}`);
+        lines.push(`সঞ্চয়: ${formatTaka(savings, { sign: true })}`);
         if (topCategory)
             lines.push(`সবচেয়ে বেশি খরচ: ${topCategory.info.icon} ${topCategory.info.label} — ${formatTaka(topCategory.amount)}`);
         if (momPct !== null)
@@ -324,7 +324,7 @@ function Reports({ transactions, categoryBudgets, budget, onSearch }) {
             React.createElement("div", { style: styles.summaryDivider }),
             React.createElement("div", { style: styles.summaryRow },
                 React.createElement("span", { style: { fontWeight: 700 } }, "\u09B8\u099E\u09CD\u099A\u09AF\u09BC"),
-                React.createElement("span", { style: { fontWeight: 700, color: saved >= 0 ? "var(--hk-success)" : "var(--hk-danger)", fontFamily: "'JetBrains Mono', monospace" } }, formatTaka(saved))),
+                React.createElement("span", { style: { fontWeight: 700, color: saved >= 0 ? "var(--hk-success)" : "var(--hk-danger)", fontFamily: "'JetBrains Mono', monospace" } }, formatTaka(saved, { sign: true }))),
             React.createElement("div", { style: styles.savingRateRow },
                 "\u09B8\u099E\u09CD\u099A\u09AF\u09BC\u09C7\u09B0 \u09B9\u09BE\u09B0: ",
                 React.createElement("b", null,
