@@ -391,6 +391,11 @@ function Reports({ transactions, categoryBudgets, budget, onSearch }) {
 }
 /* ---------------- search ---------------- */
 function SearchView({ transactions, onOpenTx, seed, familyMembers, userAccounts, debts }) {
+    // একই নামের জোড়া ক্যাটাগরি (আয় ও ব্যয় — দুই তালিকাতেই আছে): "বিল"
+    // (bill / bill_income) আর "অন্যান্য" (other_expense / other_income)।
+    // একসাথে দেখানো তালিকায় নাম একবারই দেখাবে, আর ফিল্টার দুই কী-ই মেলাবে —
+    // তাই বিল আয়-ব্যয় দুই তালিকাতেই থাকা সত্ত্বেও দুইবার দেখাবে না।
+    const CAT_TWINS = { bill: "bill_income", bill_income: "bill", other_expense: "other_income", other_income: "other_expense" };
     const cats = useCategories();
     const [q, setQ] = useState("");
     const [type, setType] = useState("all");
@@ -426,7 +431,7 @@ function SearchView({ transactions, onOpenTx, seed, familyMembers, userAccounts,
                 return false;
             if (method !== "all" && (t.isTransferEntry ? (t.fromMethod !== method && t.toMethod !== method) : t.method !== method))
                 return false;
-            if (category !== "all" && (t.category !== category || t.isTransferEntry))
+            if (category !== "all" && ((t.category !== category && t.category !== (CAT_TWINS[category] || "")) || t.isTransferEntry))
                 return false;
             if (familyMemberId !== "all" && t.familyMemberId !== familyMemberId)
                 return false;
@@ -449,6 +454,18 @@ function SearchView({ transactions, onOpenTx, seed, familyMembers, userAccounts,
             .sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : b.createdAt - a.createdAt));
     }, [transactions, q, type, method, category, familyMemberId, accountId, dateFrom, dateTo, amountMin, amountMax, cats]);
     const totalAmount = useMemo(() => results.reduce((s, t) => s + netOf(t), 0), [results]);
+    // ক্যাটাগরির তালিকা: ধরন "সব" হলে ব্যয় ও আয়ের দুই তালিকা একসাথে আসে —
+    // একই নাম (বিল, অন্যান্য) একবারই রাখা হয়, প্রথমটি (ব্যয়েরটি) রেখে।
+    const categoryOptions = useMemo(() => {
+        const list = [...(type !== "income" ? cats.expenseCats : []), ...(type !== "expense" ? cats.incomeCats : [])];
+        const seen = new Set();
+        return list.filter((c) => {
+            if (seen.has(c.label))
+                return false;
+            seen.add(c.label);
+            return true;
+        });
+    }, [cats, type]);
     const applyQuickDate = (range) => {
         const today = todayStr();
         if (range === "today") {
@@ -483,8 +500,7 @@ function SearchView({ transactions, onOpenTx, seed, familyMembers, userAccounts,
         React.createElement("div", { style: styles.filterRow },
             React.createElement("select", { style: styles.filterSelect, value: category, onChange: (e) => setCategory(e.target.value) },
                 React.createElement("option", { value: "all" }, "\u09B8\u09AC \u0995\u09CD\u09AF\u09BE\u099F\u09C7\u0997\u09B0\u09BF"),
-                (type !== "income" ? cats.expenseCats : []).map((c) => React.createElement("option", { key: `e-${c.key}`, value: c.key }, c.label)),
-                (type !== "expense" ? cats.incomeCats : []).map((c) => React.createElement("option", { key: `i-${c.key}`, value: c.key }, c.label))),
+                categoryOptions.map((c) => React.createElement("option", { key: c.key, value: c.key }, c.label))),
             familyMembers && familyMembers.length > 0 && (React.createElement("select", { style: styles.filterSelect, value: familyMemberId, onChange: (e) => setFamilyMemberId(e.target.value) },
                 React.createElement("option", { value: "all" }, "\u09B8\u09AC \u09B8\u09A6\u09B8\u09CD\u09AF"),
                 familyMembers.map((m) => React.createElement("option", { key: m.id, value: m.id }, m.name)))),

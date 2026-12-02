@@ -514,7 +514,8 @@ function applyFamilyPurchaseToTransactions(transactions, oldPurchase, newPurchas
     const existing = transactions.find((t) => t.familyPurchaseId === purchaseId);
     if (!newPurchase)
         return existing ? transactions.filter((t) => t.id !== existing.id) : transactions;
-    const note = [newPurchase.market, newPurchase.location].filter(Boolean).join(" • ") || "ফ্যামিলি বাজার";
+    const itemNames = (newPurchase.items || []).map((it) => it.productName || it.name).filter(Boolean).join(", ");
+    const note = [itemNames, newPurchase.note, newPurchase.market, newPurchase.location].filter(Boolean).join(" • ") || "ফ্যামিলি বাজার";
     const patch = {
         type: "expense", amount: newPurchase.total, date: newPurchase.date,
         category: categoryKey, note,
@@ -610,6 +611,7 @@ const BN_WEEKDAYS = ["রবিবার", "সোমবার", "মঙ্গ�
 const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
 const STORAGE_KEY = "hisabkhata-data-v1"; // legacy flat key — pre multi-user, kept only for one-time migration
 const DEVICE_KEY = "hisabkhata-device-v1"; // pin / theme / autoSync — this device, unaffected by login/logout
+const LAST_UID_KEY = "hisabkhata-last-uid-v1"; // last signed-in Firebase UID, this device — so the app can show that account's saved data immediately (even offline) before Firebase reports the session
 // per-identity storage key for financial data — "guest" while signed out,
 // the Firebase UID while signed in, so two accounts on one device/browser
 // can never read or overwrite each other's records.
@@ -1327,6 +1329,10 @@ function App() {
         setLoaded(false);
         applyUserData(null);
         loadedIdentityRef.current = newIdentity;
+        // remember who this device last signed in as, so the next open can
+        // show their saved data at once — even before Firebase is ready.
+        if (fbUser)
+            window.storage.set(LAST_UID_KEY, fbUser.uid).catch(() => { });
         const localData = await loadIdentityData(newIdentity);
         applyUserData(localData);
         if (fbUser) {
@@ -1402,10 +1408,29 @@ function App() {
                 attach();
             }
             else {
-                // Firebase not ready yet (still loading, or offline) — don't block
-                // the app waiting for it; settle as guest now, and if a real
-                // session exists it will be picked up once fb-ready fires
-                await settleIdentity(null);
+                // Firebase not ready yet (still loading, or offline) —
+                // don't settle as guest with empty data: show the last
+                // account's saved data first if we know it, and upgrade
+                // once Firebase reports the real session.
+                let lastUid = null;
+                try {
+                    const r = await window.storage.get(LAST_UID_KEY);
+                    if (r && r.value)
+                        lastUid = r.value;
+                }
+                catch (e) { }
+                if (lastUid && lastUid !== loadedIdentityRef.current) {
+                    setLoaded(false);
+                    applyUserData(null);
+                    loadedIdentityRef.current = lastUid;
+                    const localData = await loadIdentityData(lastUid);
+                    applyUserData(localData);
+                    setSyncStatus("offline");
+                    setLoaded(true);
+                }
+                else {
+                    await settleIdentity(null);
+                }
                 window.addEventListener("fb-ready", attach, { once: true });
             }
         })();
@@ -1781,6 +1806,10 @@ function App() {
                 // ignore — onAuthChange below still fires with fbUser=null either way
             }
         }
+        // a deliberate sign-out forgets the last account on this device,
+        // so the next open doesn't show its saved data before Firebase
+        // reports the (signed-out) session.
+        window.storage.delete(LAST_UID_KEY).catch(() => { });
         // settleIdentity (via the onAuthChange listener) handles clearing state
         // and switching back to the guest identity — not duplicated here, so
         // there's exactly one code path that can ever change identity.
@@ -2670,6 +2699,22 @@ function LockScreen({ pin, onUnlock, profileName }) {
 function Header({ transactions, walletTotal, onSettings, tasks, onAddTask, onUpdateTask, onToggleTask, onDeleteTask, onSetReminder, onOpenCalendar, profileName, onOpenMenu, onOpenNotifications, unreadCount, adminTasksCloud, completedAdminTaskIds, onToggleAdminTaskComplete }) {
     const [showTasks, setShowTasks] = useState(false);
     useBackOverlay(showTasks, () => setShowTasks(false));
+    // সোয়াইপ করে বন্ধ: শিরোনামের ওপর আঙুল টেনে নিচে নামালে বন্ধ হয়।
+    const taskTouchStartY = useRef(null);
+    const onTaskTouchStart = (e) => { taskTouchStartY.current = e.touches[0].clientY; };
+    const onTaskTouchEnd = (e) => {
+        const startY = taskTouchStartY.current;
+        taskTouchStartY.current = null;
+        if (startY == null) return;
+        if (e.changedTouches[0].clientY - startY > 60) { setShowTasks(false); setReminderEditId(null); }
+    };
+    // Escape চাপলেও বন্ধ হয়।
+    useEffect(() => {
+        if (!showTasks) return;
+        const h = (e) => { if (e.key === "Escape") { setShowTasks(false); setReminderEditId(null); } };
+        window.addEventListener("keydown", h);
+        return () => window.removeEventListener("keydown", h);
+    }, [showTasks]);
     const [showTaskForm, setShowTaskForm] = useState(false);
     const [editingTask, setEditingTask] = useState(null);
     useBackOverlay(showTaskForm, () => setShowTaskForm(false));
@@ -2735,12 +2780,14 @@ function Header({ transactions, walletTotal, onSettings, tasks, onAddTask, onUpd
                 showTasks && (React.createElement(React.Fragment, null,
                     React.createElement("div", { style: styles.taskBackdrop, onClick: () => { setShowTasks(false); setReminderEditId(null); } }),
                     React.createElement("div", { style: styles.taskDropdown },
-                        React.createElement("div", { style: styles.taskDropdownTitle },
-                            "\u099B\u09CB\u099F \u0995\u09BE\u099C (",
-                            toBnDigits(tasks.length),
-                            "/",
-                            toBnDigits(MAX_TASKS),
-                            ")"),
+                        React.createElement("div", { style: Object.assign({}, styles.taskDropdownTitle, { display: "flex", justifyContent: "space-between", alignItems: "center" }), onTouchStart: onTaskTouchStart, onTouchEnd: onTaskTouchEnd },
+                            React.createElement("span", null,
+                                "\u099B\u09CB\u099F \u0995\u09BE\u099C (",
+                                toBnDigits(tasks.length),
+                                "/",
+                                toBnDigits(MAX_TASKS),
+                                ")"),
+                            React.createElement("button", { style: styles.taskDelete, onClick: () => { setShowTasks(false); setReminderEditId(null); }, "aria-label": "\u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C1\u09A8" }, "\u2715")), 
                         React.createElement("div", { style: { fontSize: 11.5, fontWeight: 700, color: "var(--hk-text-muted)", marginBottom: 4 } }, "\uD83D\uDC64 \u0986\u09AE\u09BE\u09B0 \u099F\u09BE\u09B8\u09CD\u0995"),
                         tasks.length === 0 ? (React.createElement("div", { style: styles.taskEmpty }, "\u098F\u0996\u09A8\u09CB \u0995\u09CB\u09A8\u09CB \u0995\u09BE\u099C \u09AF\u09CB\u0997 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09A8\u09BF\u0964")) : activeTasks.length === 0 ? (React.createElement("div", { style: styles.taskEmpty }, "\u09B8\u09AC \u0995\u09BE\u099C \u09B8\u09AE\u09CD\u09AA\u09A8\u09CD\u09A8 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964")) : (React.createElement("div", { style: styles.taskList }, activeTasks.map((t) => (React.createElement("div", { key: t.id },
                             React.createElement("div", { style: styles.taskItem },
@@ -3431,11 +3478,42 @@ function HamburgerMenu({ onClose, onOpenNotifications, onOpenSettings, onOpenCal
                 React.createElement("div", null, "Privacy Policy: \u0986\u09AE\u09BE\u09A6\u09C7\u09B0 \u09B8\u09AE\u09CD\u09AA\u09B0\u09CD\u0995\u09C7 \u099C\u09BE\u09A8\u09C1\u09A8"))),
         React.createElement("div", { style: { flex: 1, background: "rgba(0,0,0,0.4)" }, onClick: onClose }));
 }
+// অ্যাপের বুনিয়াদি প্রশ্নোত্তর (২৪টি) — ফিচার কীভাবে ব্যবহার করবেন।
+// ক্লাউডে (অ্যাডমিন প্যানেল) যা আছে তার সঙ্গে মিলিয়ে দেখানো হয়; একই
+// প্রশ্ন দুইবার আসে না। অ্যাডমিন প্যানেল থেকে নতুন প্রশ্নোত্তর যোগ করা
+// গেলে সেটা এখানে আগে দেখাবে, এগুলো তার পরে।
+const DEFAULT_FAQS = [
+    { question: 'নতুন লেনদেন যোগ করব কীভাবে?', answer: 'নিচের + বোতামে চাপ দিন → আয় না ব্যয় বাছুন → পরিমাণ, ক্যাটাগরি, মাধ্যম (ক্যাশ/বিকাশ/নগদ/রকেট/ব্যাংক/কার্ড) আর তারিখ দিয়ে সংরক্ষণ করুন।' },
+    { question: 'আয় আর ব্যয়ের ক্যাটাগরি আলাদা কেন?', answer: 'আয়ের ক্যাটাগরি (দৈনিক/বেতন, ব্যবসা, হাদিয়া, বিল...) আর ব্যয়ের ক্যাটাগরি (খাবার, বাসা ভাড়া, যাতায়াত, বিল...) আলাদা। বিল দুই দিকেই আছে — বিল থেকে আয়ও হয় (যেমন ওয়াইফাই বিল তোলা), আবার বিলের ব্যয়ও হয় (যেমন বিদ্যুৎ বিল, ওয়াইফাই বিল)।' },
+    { question: 'ভুল লেনদেন ঠিক করব বা মুছব কীভাবে?', answer: 'টাইমলাইনে লেনদেনটিতে চাপ দিন → সম্পাদনা থেকে পরিমাণ/ক্যাটাগরি/তারিখ বদলান, অথবা মুছে ফেলুন।' },
+    { question: 'ক্যাশ, বিকাশ, নগদ, রকেট, ব্যাংক — মাধ্যম কীভাবে বাছব?', answer: 'লেনদেনের সময় মাধ্যম বাছুন। প্রতিটি মাধ্যমের টাকা আলাদা হিসাব হয় — ড্যাশবোর্ডে প্রতিটি মাধ্যমের ব্যালান্স আলাদা দেখা যায়।' },
+    { question: 'নতুন অ্যাকাউন্ট (যেমন DBBL) যোগ করব কীভাবে?', answer: '☰ মেনু → অ্যাকাউন্ট ব্যবস্থাপনা → নতুন অ্যাকাউন্ট → নাম, ধরন (ব্যাংক / MFS / কার্ড), মাধ্যম, শুরুর টাকা আর তারিখ দিন।' },
+    { question: 'ব্যাংক অ্যাকাউন্টের টাকা মোটে ধরা হয় না কেন?', answer: 'ব্যাংকের টাকা মোট ওয়ালেটে ধরা হয় না। ব্যাংক থেকে ক্যাশ, বিকাশ বা নগদে টাকা আনলে তখন মোটে যোগ হয়।' },
+    { question: 'এক অ্যাকাউন্ট থেকে আরেক অ্যাকাউন্টে টাকা পাঠাব কীভাবে?', answer: 'ড্যাশবোর্ডে ↔ স্থানান্তর → কোথা থেকে, কোথায়, পরিমাণ দিয়ে স্থানান্তর করুন। স্থানান্তর আয়-ব্যয় নয় — মোট টাকা একই থাকে।' },
+    { question: 'টাকা কম থাকলে খরচ বা স্থানান্তর আটকায় কেন?', answer: 'যে মাধ্যম বা অ্যাকাউন্টে টাকা নেই, সেখান থেকে খরচ বা স্থানান্তর করা যায় না। স্থানান্তর করুন চাপলে "এত টাকা নেই" সতর্কতা দেখিয়ে আটকে দেয়।' },
+    { question: 'আগের মাসের বা নির্দিষ্ট দিনের হিসাব দেখব কীভাবে?', answer: 'টাইমলাইন বা খুঁজুন ট্যাবে তারিখ, ক্যাটাগরি আর মাধ্যম দিয়ে ফিল্টার করুন।' },
+    { question: 'মাসে কত আয়-ব্যয় হলো, কোথায় দেখব?', answer: 'রিপোর্ট ট্যাবে মাসের আয়, ব্যয়, সঞ্চয় আর ক্যাটাগরি অনুযায়ী হিসাব দেখা যায়।' },
+    { question: 'দেনা-পাওনা (ধার) লিখব কীভাবে?', answer: 'দেনা ট্যাবে গিয়ে ধার দেওয়া বা নেওয়া যোগ করুন। পরে আংশিক শোধও লেখা যায়।' },
+    { question: 'ফ্যামিলি বাজার কীভাবে ব্যবহার করব?', answer: 'ফ্যামিলি ট্যাবে বাজারের তালিকা বানান, কেনাকাটা যোগ করুন। প্রতিটি কেনাকাটা খরচের হিসাবে যোগ হয়।' },
+    { question: 'ফ্যামিলি প্লানিং / সঞ্চয়ের লক্ষ্য কীভাবে বানাব?', answer: 'প্লানিং ট্যাবে লক্ষ্য যোগ করুন (যেমন মাসিক সঞ্চয়)। টাকা জমা দিলে অগ্রগতি দেখা যায়।' },
+    { question: 'কাজ / টাস্ক আর রিমাইন্ডার কীভাবে দেব?', answer: 'ওপরের কাজ বোতামে নতুন কাজ লিখুন। ঘড়ি চিহ্নে তারিখ-সময় দিলে নির্দিষ্ট সময়ে মনে করিয়ে দেবে।' },
+    { question: 'ক্যালেন্ডারে বাংলা ও হিজরি তারিখ দেখা যায়?', answer: 'হ্যাঁ — ক্যালেন্ডারে ইংরেজি, বাংলা ও হিজরি — তিন রকম তারিখই দেখা যায়। বিশেষ দিনগুলোও সেখানে চিহ্নিত থাকে।' },
+    { question: 'মাসিক বাজেট বসাব কীভাবে?', answer: 'ড্যাশবোর্ডে বাজেটে চাপ দিয়ে মাসের বাজেট আর ক্যাটাগরি অনুযায়ী বাজেট বসান।' },
+    { question: 'ড্যাশবোর্ডের "সঞ্চয়" আর "মাস-শেষের পূর্বাভাস" মানে কী?', answer: 'সঞ্চয় = আয় − ব্যয়। পূর্বাভাস = এখনকার টাকা থেকে বাকি দিনগুলোর গড় খরচ বাদ দিয়ে মাস শেষে কত থাকবে, তার হিসাব।' },
+    { question: '"আর্থিক স্বাস্থ্য" স্কোর কীভাবে হিসাব হয়?', answer: 'আয়-ব্যয়ের ভারসাম্য, সঞ্চয়ের হার আর বাজেট মেনে চলা দিয়ে ১০০-র মধ্যে স্কোর হয়।' },
+    { question: 'ফোন হারালে বা বদলালে তথ্য কি থাকবে?', answer: 'হ্যাঁ — একই অ্যাকাউন্টে লগইন করলে ক্লাউড থেকে পুরো হিসাব ফিরে আসে। ইন্টারনেট না থাকলেও ফোনে সেভ করা তথ্য দেখা যায়।' },
+    { question: 'পিন লক কীভাবে দেব?', answer: 'সেটিংসে পিন বসান। এরপর অ্যাপ খুলতে পিন লাগবে।' },
+    { question: 'নোটিশ ও দৈনিক বার্তা কোথায় দেখব?', answer: 'হোমে নোটিশ আর দৈনিক বার্তা দেখা যায়। ঘণ্টা (🔔) চিহ্নে সব নোটিফিকেশন একসাথে থাকে।' },
+    { question: 'পরিবারের সদস্য যোগ করব কীভাবে?', answer: 'ফ্যামিলি ট্যাবে সদস্য যোগ করা যায়। বাজার ও প্লানিংয়ে সদস্য অনুযায়ী ভাগ করা যায়।' },
+    { question: 'কর / ট্যাক্সের হিসাব কোথায় রাখব?', answer: 'ট্যাক্স অংশে বছরের করের হিসাব রাখা যায়।' },
+    { question: 'খসড়া খাতা কী?', answer: 'খসড়া খাতায় জমি ও খতিয়ানের হিসাব রাখা যায়।' },
+];
 function FAQModal({ onClose, faqCloud }) {
     // read-only for everyone here — admins manage FAQ content exclusively
     // through the Admin Panel's FAQ tab, same pattern as Notice/Daily
     // Message/Special Day/Task
-    const faqs = faqCloud || [];
+    // ক্লাউডের প্রশ্নোত্তর আগে, তারপর বুনিয়াদি ২৪টি — একই প্রশ্ন দুইবার নয়।
+    const faqs = [...(faqCloud || []), ...DEFAULT_FAQS.filter((d) => !(faqCloud || []).some((f) => f.question === d.question))];
     return React.createElement(ModalShell, { onClose: onClose, fullScreen: true, title: "\u09AA\u09CD\u09B0\u09B6\u09CD\u09A8 \u0993 \u0989\u09A4\u09CD\u09A4\u09B0" }, faqs.length === 0
         ? React.createElement(EmptyState, { text: "এখনও কোনো প্রশ্ন-উত্তর যোগ করা হয়নি।" })
         : faqs.map((f) => React.createElement("div", { key: f.id, style: admStyles.card },

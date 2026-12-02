@@ -429,6 +429,27 @@ function TransferForm({ initial, onClose, onSave, onDelete, onCheckBalance, onCh
     const [time, setTime] = useState((initial === null || initial === void 0 ? void 0 : initial.time) || nowTimeStr());
     const [note, setNote] = useState((initial === null || initial === void 0 ? void 0 : initial.note) || "");
     const [err, setErr] = useState("");
+    // সম্পাদনার সময় এই স্থানান্তরের নিজের আগের প্রভাব বাদ দিয়ে হিসাব হয় —
+    // নইলে পুরনো ডেবিট নতুন অঙ্কের সঙ্গে দু'বার গোনা হতো (লাইভ ও সংরক্ষণ — দুই যাচাইতেই)।
+    const excludeId = (initial === null || initial === void 0 ? void 0 : initial.id) || null;
+    // লাইভ সতর্কতা: সংরক্ষণ চাপলে যে ব্যালেন্স যাচাই হয়, সেটাই প্রতিটি
+    // অক্ষর লিখলেই মূল্যায়ন হয় — তাই সতর্কতা টাইপ করার সাথে সাথেই আসে।
+    // সংরক্ষণ বোতাম আগের মতোই আটকায়; এটা শুধু সতর্কতাটা আগে দেখায়।
+    const liveErr = useMemo(() => {
+        const num = parseFloat(amount);
+        if (!num || num <= 0)
+            return "";
+        const from = parseSel(fromSel);
+        if (from.accountId) {
+            if (onCheckDynamicBalance && !onCheckDynamicBalance(from.accountId, num, excludeId))
+                return `⚠️ ${selLabel(fromSel)}-এ এত টাকা নেই`;
+        }
+        else if (onCheckBalance && !onCheckBalance(from.method, num, excludeId)) {
+            return `⚠️ ${selLabel(fromSel)}-এ এত টাকা নেই`;
+        }
+        return "";
+    }, [amount, fromSel, excludeId, onCheckBalance, onCheckDynamicBalance, userAccounts]);
+    const shownErr = err || liveErr;
     const parseSel = (sel) => sel.startsWith("a:") ? { accountId: sel.slice(2) } : { method: sel.slice(2) };
     const selLabel = (sel) => {
         const p = parseSel(sel);
@@ -448,10 +469,6 @@ function TransferForm({ initial, onClose, onSave, onDelete, onCheckBalance, onCh
         }
         const from = parseSel(fromSel);
         const to = parseSel(toSel);
-        // when editing, exclude THIS transfer's own old effect before
-        // checking whether the (possibly changed) amount still fits —
-        // otherwise its old debit would double-count against the new one
-        const excludeId = (initial === null || initial === void 0 ? void 0 : initial.id) || null;
         if (from.accountId) {
             if (onCheckDynamicBalance && !onCheckDynamicBalance(from.accountId, num, excludeId)) {
                 setErr(`⚠️ ${selLabel(fromSel)}-এ এত টাকা নেই`);
@@ -497,7 +514,7 @@ function TransferForm({ initial, onClose, onSave, onDelete, onCheckBalance, onCh
             React.createElement("input", { style: styles.textInput, type: "time", value: time, onChange: (e) => setTime(e.target.value) })),
         React.createElement("div", { style: styles.formLabel }, "\u09A8\u09CB\u099F (\u0990\u099A\u09CD\u099B\u09BF\u0995)"),
         React.createElement("input", { style: styles.textInput, type: "text", placeholder: "\u09AF\u09C7\u09AE\u09A8: \u098F\u099F\u09BF\u098F\u09AE \u09A5\u09C7\u0995\u09C7 \u09A4\u09CB\u09B2\u09BE", value: note, onChange: (e) => setNote(e.target.value) }),
-        err ? React.createElement("div", { style: styles.formErr }, err) : null,
+        shownErr ? React.createElement("div", { style: styles.formErr }, shownErr) : null,
         React.createElement("div", { style: styles.formActions },
             onDelete ? React.createElement("button", { style: styles.deleteBtn, onClick: onDelete }, "\u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09C1\u09A8") : null,
             React.createElement("button", { style: styles.saveBtn, onClick: handleSave }, "\u09B8\u09CD\u09A5\u09BE\u09A8\u09BE\u09A8\u09CD\u09A4\u09B0 \u0995\u09B0\u09C1\u09A8"))));
