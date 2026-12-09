@@ -437,9 +437,15 @@ function makeFamilyWallet(d) {
         const row = (d.accounts || []).find((a) => a.key === m.key);
         return { value: "m:" + m.key, label: m.label, balance: row ? row.balance : 0 };
     }).concat((d.dynamicBalances || []).filter((a) => a.active !== false).map((a) => ({ value: "a:" + a.id, label: a.name, balance: a.balance })));
+    // Planning-এ ব্যাংক অ্যাকাউন্ট থাকে না (N2, 2026-12-09): সাধারণ
+    // "ব্যাংক" মাধ্যম আর type "bank"-এর সব নামযুক্ত অ্যাকাউন্ট (DBBL সহ)
+    // বাদ — বাকি মাধ্যম/অ্যাকাউন্ট একই থাকে। বাজারের options বদলায়নি।
+    const bankAccountIds = new Set((d.userAccounts || []).filter((a) => a.type === "bank").map((a) => a.id));
+    const planningOptions = options.filter((o) => o.value !== "m:bank" && !bankAccountIds.has(o.value.slice(2)));
     return {
         total: computeWalletTotal(d.accounts, d.dynamicBalances),
         options,
+        planningOptions,
         // payment: "m:cash" | "a:<id>", amount: টাকা, purchaseId: সম্পাদনার ক্ষেত্রে ক্রয়ের id
         check(payment, amount, purchaseId) {
             const pay = payment || "m:cash";
