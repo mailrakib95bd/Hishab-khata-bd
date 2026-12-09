@@ -505,6 +505,14 @@ service cloud.firestore {
             ["title", "type", "icon", "targetAmount", "perMemberTarget", "startDate", "endDate", "description",
              "participantMode", "participantUids", "contributionMode", "expenseApprovalRequired",
              "lastModifiedBy", "lastModifiedAt", "auditLog"])) ||
+        // creator or owner/admin: edit a pending plan — never changes status (B2)
+        ((resource.data.createdBy == request.auth.uid || isOwnerOrAdmin(familyId)) &&
+          resource.data.status == "pending_approval" &&
+          request.resource.data.status == "pending_approval" &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+            ["title", "type", "icon", "targetAmount", "perMemberTarget", "startDate", "endDate", "description",
+             "participantMode", "participantUids", "contributionMode", "expenseApprovalRequired",
+             "lastModifiedBy", "lastModifiedAt", "auditLog"])) ||
         // any non-viewer member: add their OWN contribution while the plan is collecting
         (canWrite(familyId) && resource.data.status in ["active", "target_achieved"] &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(["contributions", "auditLog"]) &&
@@ -523,6 +531,24 @@ service cloud.firestore {
       );
 
       allow delete: if isMember(familyId) && (resource.data.createdBy == request.auth.uid || isOwnerOrAdmin(familyId));
+    }
+
+    // FAMILY PLANNING — N1: approval notifications (creation code only; the
+    // feed UI comes later). Written by the owner/admin who verifies a
+    // contribution; read by the recipient member or an owner/admin; the
+    // recipient may only mark it read.
+    match /families/{familyId}/notifications/{notificationId} {
+      allow read: if isMember(familyId) && (resource.data.toUid == request.auth.uid || isOwnerOrAdmin(familyId));
+      allow create: if isOwnerOrAdmin(familyId) &&
+        request.resource.data.toUid is string &&
+        request.resource.data.type == "contribution_approved" &&
+        request.resource.data.title is string && request.resource.data.title.size() > 0 &&
+        request.resource.data.body is string && request.resource.data.body.size() > 0 &&
+        request.resource.data.amount is number && request.resource.data.amount > 0 &&
+        request.resource.data.read == false;
+      allow update: if isMember(familyId) && resource.data.toUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read"]);
+      allow delete: if isOwnerOrAdmin(familyId);
     }
 
     // everything else is denied by default (no wildcard match below this)
