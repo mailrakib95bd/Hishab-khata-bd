@@ -24,6 +24,24 @@
     return parseFloat(s);
   }
   const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  const EN2BN = { "0": "০", "1": "১", "2": "২", "3": "৩", "4": "৪", "5": "৫", "6": "৬", "7": "৭", "8": "৮", "9": "৯" };
+  // সংখ্যাকে বাংলা অঙ্কে, ভারতীয় গ্রুপিংয়ে (১০,০০,০০০) — toLocaleString("bn-BD")-এর মতো
+  function toBn(n) {
+    let s = String(Math.round(Number(n) || 0));
+    const neg = s.startsWith("-");
+    if (neg) s = s.slice(1);
+    let out;
+    if (s.length <= 3) out = s;
+    else {
+      const tail = s.slice(-3);
+      let head = s.slice(0, -3);
+      const parts = [];
+      while (head.length > 2) { parts.unshift(head.slice(-2)); head = head.slice(0, -2); }
+      if (head) parts.unshift(head);
+      out = parts.join(",") + "," + tail;
+    }
+    return (neg ? "-" : "") + out.replace(/[0-9]/g, (d) => EN2BN[d]);
+  }
   function randomId() {
     const a = "abcdefghijklmnopqrstuvwxyz0123456789";
     let s = "";
@@ -80,9 +98,24 @@
     rejected: { label: "প্রত্যাখ্যাত", tone: "danger" },
     partial: { label: "আংশিক পেয়েছি", tone: "warn" },
   };
-  const PAYMENT_METHODS = ["নগদ", "বিকাশ", "নগদ (Nagad)", "রকেট", "ব্যাংক ট্রান্সফার", "অন্যান্য"];
+  // পেমেন্ট মাধ্যম — মান (value) আর দেখানো নাম আলাদা: পুরোনো রেকর্ডে ক্যাশ
+  // "নগদ" নামে জমা আছে, নতুন নগদ (Nagad) মাধ্যমের মান "নগদ (Nagad)" —
+  // তাই তালিকায় "নগদ" দুইবার আসে না; ক্যাশ দেখায় "ক্যাশ", নগদ দেখায় "নগদ"।
+  const PAYMENT_METHODS = ["ক্যাশ", "বিকাশ", "নগদ (Nagad)", "রকেট", "অন্যান্য"];
+  const PAYMENT_METHOD_LABELS = {
+    "ক্যাশ": "ক্যাশ",
+    "নগদ": "ক্যাশ (নগদ)", // পুরোনো রেকর্ড: ক্যাশ "নগদ" নামে জমা আছে
+    "বিকাশ": "বিকাশ",
+    "নগদ (Nagad)": "নগদ",
+    "রকেট": "রকেট",
+    "ব্যাংক ট্রান্সফার": "ব্যাংক ট্রান্সফার", // পুরোনো রেকর্ড পড়ার জন্য; নতুন করে বাছা যায় না
+    "অন্যান্য": "অন্যান্য",
+  };
+  function paymentMethodLabel(m) { return PAYMENT_METHOD_LABELS[m] || m || ""; }
   const CONTRIBUTION_MODES = [
-    { key: "monthly", label: "মাসিক" }, { key: "once", label: "একবারে" }, { key: "both", label: "উভয়" },
+    { key: "monthly", label: "মাসিক", hint: "প্রতি মাসে একবার করে জমা দিতে হবে" },
+    { key: "once", label: "একবারে", hint: "পুরো টাকা একবারেই জমা দিতে হবে" },
+    { key: "both", label: "উভয়", hint: "মাসিক বা একবারে — যেকোনোভাবে জমা দেওয়া যাবে" },
   ];
   const PARTICIPANT_MODES = { all: "all", selected: "selected" };
 
@@ -178,15 +211,28 @@
     if (d.perMemberTarget != null && d.perMemberTarget !== "" && !(parseNum(d.perMemberTarget) > 0)) errors.push("সদস্য প্রতি লক্ষ্য সঠিক নয়");
     return { ok: errors.length === 0, errors, title, targetAmount: round2(target) };
   }
+  // wallet দেওয়া থাকলে অ্যাকাউন্ট আর ব্যালেন্সও যাচাই হয় — লেখার সময়ই
+  // সতর্কবার্তা দেখানোর জন্য UI এই একই ফাংশন চালায় (কার্ড ৪, ৫, A6)।
+  // wallet না দিলে (পুরোনো কলার) শুধু টাকা আর তারিখ যাচাই হয়।
   function validateContributionDraft(draft) {
     const errors = [];
     const d = draft || {};
     const amt = parseNum(d.claimedAmount);
     if (!(amt > 0)) errors.push("টাকার পরিমাণ দিন");
     if (!isValidYmd(d.date)) errors.push("তারিখ দিন");
+    if (d.wallet === null) errors.push("কোনো অ্যাকাউন্ট নেই — অবদান দিতে প্রথমে একটি অ্যাকাউন্ট যোগ করুন");
+    else if (d.wallet) {
+      if (!d.payAccount) errors.push("কোন অ্যাকাউন্ট থেকে টাকা যাবে বেছে নিন");
+      else if (amt > 0) {
+        const r = d.wallet.check(d.payAccount, round2(amt));
+        if (r && !r.ok) errors.push(`${r.label} অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই (আছে ৳${toBn(r.balance)}, লাগবে ৳${toBn(r.need)})।`);
+      }
+    }
     return { ok: errors.length === 0, errors, claimedAmount: round2(amt) };
   }
-  function validateExpenseDraft(draft) {
+  // remaining দিলে (জমা − খরচ) খরচ সেই সীমার বেশি হতে পারে না — বাকি
+  // কখনো মাইনাস হয় না (কার্ড ৭, A1)। remaining না দিলে আগের আচরণই থাকে।
+  function validateExpenseDraft(draft, remaining) {
     const errors = [];
     const d = draft || {};
     const title = String(d.title || "").trim();
@@ -194,6 +240,7 @@
     const amt = parseNum(d.amount);
     if (!(amt > 0)) errors.push("পরিমাণ দিন");
     if (!isValidYmd(d.date)) errors.push("তারিখ দিন");
+    if (remaining != null && amt > 0 && amt > round2(remaining)) errors.push(`খরচ জমা টাকার বেশি হতে পারে না (বাকি ৳${toBn(remaining)})।`);
     return { ok: errors.length === 0, errors, title, amount: round2(amt) };
   }
 
@@ -210,6 +257,73 @@
   function remainingTarget(p) { return round2(Math.max(0, p.targetAmount - approvedTotal(p))); }
   function remainingAfterSpend(p) { return round2(approvedTotal(p) - spentTotal(p)); }
   function progressPct(p) { return p.targetAmount > 0 ? Math.min(100, Math.round((approvedTotal(p) / p.targetAmount) * 100)) : 0; }
+  // অগ্রগতির দেখানো লেখা — ১%-এর কম হলেও ০% দেখায় না (কার্ড ১১, B3):
+  // কিছু জমা থাকলে "<১%", কিছুই না থাকলে "০%"
+  function progressDisplay(p) {
+    const total = approvedTotal(p);
+    if (!(p.targetAmount > 0) || total <= 0) return "০%";
+    const exact = (total / p.targetAmount) * 100;
+    if (exact < 1) return "<১%";
+    return toBn(Math.round(exact)) + "%";
+  }
+  // আংশিক যাচাইয়ে দাবির কতটা বাকি (কার্ড ১১, A5): দাবি ২০০৳, পেয়েছি ৩০৳ → ১৭০৳
+  function contributionRemainder(c) {
+    if (!c) return null;
+    if (c.status === CONTRIBUTION_STATUS.partial) return round2(round2(c.claimedAmount) - round2(c.receivedAmount != null ? c.receivedAmount : 0));
+    if (c.status === CONTRIBUTION_STATUS.approved) return 0;
+    return null;
+  }
+  // মালিক অনুমোদন (বা আংশিক অনুমোদন) দিলে অবদানকারীকে জানানোর রেকর্ড
+  // (N1) — Firestore-এ families/{f}/notifications-এ জমা হয়, ফিড UI পরে আসবে।
+  // পেন্ডিং/প্রত্যাখ্যাত অবদানে কোনো নোটিফিকেশন হয় না।
+  function contributionApprovedNotification(plan, contribution, verifierName) {
+    const c = contribution || {};
+    if (c.status !== CONTRIBUTION_STATUS.approved && c.status !== CONTRIBUTION_STATUS.partial) return null;
+    const received = round2(c.receivedAmount != null ? c.receivedAmount : c.claimedAmount);
+    const who = verifierName ? `${verifierName} অনুমোদন করেছেন` : "অনুমোদিত হয়েছে";
+    return {
+      toUid: c.memberUid || null,
+      type: "contribution_approved",
+      title: "অবদান জমা হয়েছে",
+      body: `✅ "${(plan && plan.title) || "পরিকল্পনা"}" পরিকল্পনায় আপনার ৳${toBn(received)} অবদান ${who}।`,
+      planId: (plan && plan.id) || null,
+      contributionId: c.id || null,
+      amount: received,
+      read: false,
+      createdAt: Date.now(),
+    };
+  }
+  // তারিখের ঘরের লেখা (B8): "দিন/মাস/বছর" লিখলে, পেস্ট করলে বা
+  // YYYY-MM-DD এলেও একইভাবে চলে; ভুল তারিখ বা ২৭৫৭৬০ সালের মতো ভাঙা
+  // মান কখনো বৈধ হয় না।
+  function parseDateInput(str) {
+    if (str == null) return null;
+    const s = String(str).trim().replace(/[০-৯]/g, (d) => BN2EN[d]);
+    let y, m, d;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) { y = +iso[1]; m = +iso[2]; d = +iso[3]; }
+    else {
+      const digits = s.replace(/[^\d]/g, "");
+      if (digits.length !== 8) return null;
+      d = +digits.slice(0, 2); m = +digits.slice(2, 4); y = +digits.slice(4);
+    }
+    if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+    return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+  function formatDateInput(ymd) {
+    if (!isValidYmd(ymd)) return "";
+    const parts = ymd.split("-");
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  // সদস্য প্রতি লক্ষ্য × সদস্য সংখ্যা = মোট হিসাব (কার্ড ১৫, B10)
+  function perMemberTotal(perMemberTarget, memberCount) {
+    const per = round2(parseNum(perMemberTarget));
+    const count = Math.floor(Number(memberCount) || 0);
+    if (!(per > 0) || count <= 0) return null;
+    return { per, count, total: round2(per * count) };
+  }
   function isTargetAchieved(p) { return p.targetAmount > 0 && approvedTotal(p) >= p.targetAmount; }
 
   // ৬নং পাতা (সদস্যদের অবদান): প্রতি সদস্যের দাবি/পেন্ডিং/অনুমোদিত সারাংশ
@@ -223,6 +337,8 @@
       if (c.status === CONTRIBUTION_STATUS.pending) byUid[k].pending = round2(byUid[k].pending + round2(c.claimedAmount));
       if (c.status === CONTRIBUTION_STATUS.approved || c.status === CONTRIBUTION_STATUS.partial) byUid[k].approved = round2(byUid[k].approved + contributionCredit(c));
     });
+    // আংশিক যাচাইয়ে বাকি টাকা: দাবি − অনুমোদিত − পেন্ডিং (A5)
+    Object.values(byUid).forEach((r) => { r.remaining = round2(r.claimed - r.approved - r.pending); });
     return Object.values(byUid).sort((a, b) => b.approved - a.approved);
   }
 
@@ -302,13 +418,14 @@
 
   return {
     PLAN_TYPES, PLAN_TYPE_MAP, PLAN_STATUS, PLAN_STATUS_LABEL, STATUS_TAB_GROUPS,
-    CONTRIBUTION_STATUS, CONTRIBUTION_STATUS_LABEL, PAYMENT_METHODS, CONTRIBUTION_MODES, PARTICIPANT_MODES, EXPENSE_STATUS,
+    CONTRIBUTION_STATUS, CONTRIBUTION_STATUS_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABELS, paymentMethodLabel, CONTRIBUTION_MODES, PARTICIPANT_MODES, EXPENSE_STATUS,
     isOwnerRole, canApprovePlan, canCreatePlan, canContribute, isViewerRole,
     plan, contribution, expense, auditEntry, appendPlanAudit,
     validatePlanDraft, validateContributionDraft, validateExpenseDraft,
-    contributionCredit, approvedTotal, pendingTotal, spentTotal, remainingTarget, remainingAfterSpend, progressPct, isTargetAchieved, memberContributionRows,
+    contributionCredit, approvedTotal, pendingTotal, spentTotal, remainingTarget, remainingAfterSpend, progressPct, progressDisplay, contributionRemainder, contributionApprovedNotification, isTargetAchieved, memberContributionRows,
+    parseDateInput, formatDateInput, perMemberTotal,
     approvePlan, rejectPlan, requestPlanChanges, resubmitPlan, completePlan, refreshAchievedStatus,
     plansInStatusTab, searchPlans, sortPlansNewest, isParticipant, plansCreatedBy, plansParticipatingIn, pendingApprovalPlans, pendingVerificationContributions, dashboardTotals,
-    parseNum, round2, randomId, isValidYmd,
+    parseNum, round2, toBn, randomId, isValidYmd,
   };
 });

@@ -54,7 +54,7 @@
           h(FPStatusPill, { status: plan.status })),
         h(HBar, { pct }),
         h("div", { style: Object.assign({}, S.muted, { marginTop: 3, display: "flex", justifyContent: "space-between" }) },
-          h("span", null, `৳${bn(FPCore.approvedTotal(plan))} / ${bn(plan.targetAmount)}`), h("span", null, `${bn(pct)}%`))));
+          h("span", null, `৳${bn(FPCore.approvedTotal(plan))} / ${bn(plan.targetAmount)}`), h("span", null, FPCore.progressDisplay(plan)))));
   }
   function FPStatRow({ label, value }) {
     return h("div", { style: Object.assign({}, S.card, { textAlign: "center", padding: "12px 8px" }) },
@@ -69,6 +69,57 @@
     const d1 = new Date(a + "T00:00:00"), d2 = new Date(b + "T00:00:00");
     const m = Math.max(1, Math.round((d2 - d1) / (1000 * 60 * 60 * 24 * 30)));
     return `${bn(m)} মাস`;
+  }
+  // জমা বোতাম ৫ সেকেন্ডের বেশি আটকে থাকলে "অপেক্ষা করুন" জানানো হয়
+  // (কার্ড ২, B5) — লেখা ঝুলে আছে মনে হয় না, আর বোতাম নিজে থেকে ছাড়ে না
+  // (আবার চাপলে একই জমা দু'বার হতো)।
+  function useSlowFlag(busy) {
+    const [slow, setSlow] = useState(false);
+    useEffect(() => {
+      if (!busy) { setSlow(false); return; }
+      const t = setTimeout(() => setSlow(true), 5000);
+      return () => clearTimeout(t);
+    }, [busy]);
+    return slow;
+  }
+  function slowHint(slow) {
+    return slow ? h("div", { style: { color: "var(--hk-text-muted)", fontSize: 12, marginTop: 8, textAlign: "center" } }, "অপেক্ষা করুন — সংযোগ ধীর মনে হচ্ছে, জমা চলছে…") : null;
+  }
+  // তারিখের ঘর (B8, কার্ড ১): ফোনের নেটিভ date ইনপুটে টাইপ করলে সাল
+  // ভেঙে যেত (২৭৫৭৬০), পেস্ট হতো না, ক্যালেন্ডার চাপ অনিশ্চিত ছিল।
+  // তাই লেখার ঘরটা সাধারণ টেক্সট — "দিন/মাস/বছর" লিখলেই বা পেস্ট
+  // করলেই চলে — আর পাশের 📅 বোতামে নেটিভ ক্যালেন্ডার খোলে।
+  function FPDateField({ value, onChange, label, min, max, disabled }) {
+    const [text, setText] = useState(value ? FPCore.formatDateInput(value) : "");
+    const [err, setErr] = useState("");
+    const hiddenRef = useRef(null);
+    useEffect(() => { setText(value ? FPCore.formatDateInput(value) : ""); }, [value]);
+    const applyText = (t) => {
+      setText(t);
+      if (!t) { setErr(""); onChange(""); return; }
+      if (t.length < 10) { setErr(""); return; }
+      const ymd = FPCore.parseDateInput(t);
+      if (ymd) { setErr(""); onChange(ymd); }
+      else setErr("সঠিক তারিখ লিখুন (দিন/মাস/বছর)");
+    };
+    const onText = (e) => {
+      const raw = String(e.target.value || "").replace(/[০-৯]/g, (d) => "০১২৩৪৫৬৭৮৯".indexOf(d));
+      const digits = raw.replace(/[^\d]/g, "").slice(0, 8);
+      let t = digits;
+      if (t.length > 4) t = t.slice(0, 2) + "/" + t.slice(2, 4) + "/" + t.slice(4);
+      else if (t.length > 2) t = t.slice(0, 2) + "/" + t.slice(2);
+      applyText(t);
+    };
+    const onPick = (e) => {
+      const v = e.target.value;
+      if (v) { setText(FPCore.formatDateInput(v)); setErr(""); onChange(v); }
+    };
+    return h("div", null,
+      h("div", { style: { display: "flex", gap: 6, alignItems: "center" } },
+        h("input", { style: Object.assign({}, S.input, { marginBottom: 0, flex: 1 }), inputMode: "numeric", placeholder: "দিন/মাস/বছর", "aria-label": label || "তারিখ", disabled, value: text, onChange: onText }),
+        h("button", { type: "button", style: Object.assign({}, S.btn2, { padding: "10px 12px", flex: "none" }), "aria-label": "ক্যালেন্ডার থেকে বাছুন", disabled, onClick: () => { if (hiddenRef.current && hiddenRef.current.click) hiddenRef.current.click(); } }, "📅"),
+        h("input", { ref: (el) => { hiddenRef.current = el; }, type: "date", value: value || "", min, max, disabled, onChange: onPick, tabIndex: -1, "aria-hidden": true, style: { position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" } })),
+      err && h("div", { style: { color: "var(--hk-danger)", fontSize: 12, marginTop: 4 } }, err));
   }
 
   /* ---------------------------- 1. Home ---------------------------- */
@@ -135,8 +186,12 @@
     const isCreator = plan.createdBy === ctx.uid;
     const canEdit = isCreator || ctx.vis.admin;
     const canContribute = ctx.vis.write && ["active", "target_achieved"].includes(plan.status) && FPCore.isParticipant(plan, ctx.uid);
+    const [confirmDelete, setConfirmDelete] = useState(false);
+    const pendingContribs = (plan.contributions || []).filter((c) => c.status === "pending").length;
+    // A3: ফোনের অ্যাপে window.confirm আসে না বলে মুছুন বোতাম মরা ছিল —
+    // নিশ্চিতকরণ এখন অ্যাপের ভেতরেই হয়।
     const del = async () => {
-      if (busy || !window.confirm(`"${plan.title}" পরিকল্পনাটি পুরোপুরি মুছে ফেলবেন?`)) return;
+      if (busy) return;
       setBusy(true);
       try { await window.FB.deletePlan(ctx.familyId, plan.id); ctx.toast("পরিকল্পনা মুছে ফেলা হয়েছে"); close(); }
       catch (e) { ctx.toast(friendlyError(e)); setBusy(false); }
@@ -151,7 +206,7 @@
       h("div", { style: Object.assign({}, S.row, { marginBottom: 4 }) }, h("div", { style: { fontFamily: SERIF, fontSize: 19 } }, plan.title), h(FPStatusPill, { status: plan.status })),
       h("div", { style: Object.assign({}, S.muted, { marginBottom: 10 }) }, `${FPCore.PLAN_TYPE_MAP[plan.type].label} ${plan.endDate ? "| " + formatDateBn(plan.endDate).full + " পর্যন্ত" : ""}`),
       plan.description && h("div", { style: Object.assign({}, S.card) }, plan.description),
-      plan.status === "pending_approval" && h("div", { style: Object.assign({}, S.card, { borderColor: "var(--hk-gold)" }) }, "⏳ এই পরিকল্পনাটি এখনো পরিবারের মালিকের অনুমোদনের অপেক্ষায় — অনুমোদনের আগে কোনো টাকা সরকারিভাবে যোগ হবে না।"),
+      plan.status === "pending_approval" && h("div", { style: Object.assign({}, S.card, { borderColor: "var(--hk-gold)" }) }, "⏳ এই পরিকল্পনাটি এখনো পরিবারের মালিকের অনুমোদনের অপেক্ষায় — অনুমোদনের আগে কোনো টাকা আনুষ্ঠানিকভাবে যোগ হবে না।"),
       plan.status === "changes_requested" && h("div", { style: Object.assign({}, S.card, { borderColor: "var(--hk-gold)" }) },
         h("div", { style: { fontWeight: 700, marginBottom: 4 } }, "পরিবর্তন চাওয়া হয়েছে"),
         plan.changesRequestNote && h("div", { style: S.muted }, plan.changesRequestNote),
@@ -161,8 +216,8 @@
          ["সময়কাল", `${plan.startDate ? formatDateBn(plan.startDate).full : "?"} – ${plan.endDate ? formatDateBn(plan.endDate).full : "?"}`],
          ["ধরন", FPCore.PLAN_TYPE_MAP[plan.type].label], ["তৈরি করেছেন", `${(creator && creator.name) || "?"}${isCreator ? " (আপনি)" : ""}`],
          ["অনুমোদন করেছেন", (approver && approver.name) || "—"]].map(([k, v], i) => h("div", { key: i, style: Object.assign({}, S.row, { padding: "7px 0", borderBottom: "1px solid var(--hk-border-light)" }) }, h("span", { style: S.muted }, k), h("span", { style: { fontWeight: 600 } }, v)))),
-      h("div", { style: S.card },
-        h("div", { style: Object.assign({}, S.muted, { marginBottom: 8 }) }, "সদস্যদের অংশগ্রহণ"),
+      h("button", { onClick: () => ctx.openSheet({ type: "plan-all-members", planId: plan.id }), style: Object.assign({}, S.card, { display: "block", width: "100%", textAlign: "left", color: "var(--hk-text)", fontFamily: F }) },
+        h("div", { style: Object.assign({}, S.row, { marginBottom: 8 }) }, h("span", { style: S.muted }, "সদস্যদের অংশগ্রহণ"), h("span", { style: { color: "var(--hk-gold)", fontSize: 13 } }, "সব দেখুন ›")),
         h("div", { style: { display: "flex", alignItems: "center", gap: 6 } },
           participants.slice(0, 5).map((m) => h(Avatar, { key: m.uid, m, size: 30 })),
           h("span", { style: Object.assign({}, S.muted, { marginLeft: 4 }) }, `${bn(participants.length)} জন সদস্য`))),
@@ -173,8 +228,16 @@
         h(FPActionRow, { icon: "📜", label: "ইতিহাস / অডিট লগ", onClick: () => ctx.openSheet({ type: "plan-history", planId: plan.id }) }),
         plan.status === "pending_approval" && ctx.vis.admin && h(FPActionRow, { icon: "✅", label: "অনুমোদন করুন", onClick: () => ctx.openSheet({ type: "plan-approval", planId: plan.id }) }),
         plan.status === "target_achieved" && ctx.vis.admin && h(FPActionRow, { icon: "🎉", label: "সম্পন্ন করুন", onClick: () => ctx.openSheet({ type: "plan-complete", planId: plan.id }) }),
-        canEdit && ["active", "target_achieved"].includes(plan.status) && h(FPActionRow, { icon: "✏️", label: "সম্পাদনা", onClick: () => ctx.openSheet({ type: "plan-edit", planId: plan.id }) })),
-      canEdit && h("button", { style: S.danger, disabled: busy, onClick: del }, "পরিকল্পনাটি মুছে ফেলুন"));
+        canEdit && ["active", "target_achieved", "pending_approval"].includes(plan.status) && h(FPActionRow, { icon: "✏️", label: "সম্পাদনা", onClick: () => ctx.openSheet({ type: "plan-edit", planId: plan.id }) }),
+        ctx.vis.admin && h(FPActionRow, { icon: "🔔", label: "অনুমোদন কেন্দ্র", onClick: () => ctx.openSheet({ type: "plan-owner-center" }) }),
+        ctx.vis.admin && pendingContribs > 0 && h(FPActionRow, { icon: "🧾", label: `অবদান যাচাই (${bn(pendingContribs)})`, onClick: () => ctx.openSheet({ type: "plan-verify", planId: plan.id }) })),
+      canEdit && !confirmDelete && h("button", { style: S.danger, disabled: busy, onClick: () => setConfirmDelete(true) }, "পরিকল্পনাটি মুছে ফেলুন"),
+      canEdit && confirmDelete && h("div", { style: Object.assign({}, S.card, { borderColor: "var(--hk-danger)" }) },
+        h("div", { style: { fontWeight: 700, marginBottom: 4 } }, "পরিকল্পনাটি মুছে ফেলবেন?"),
+        h("div", { style: Object.assign({}, S.muted, { marginBottom: 10 }) }, `"${plan.title}" — এর সব অবদান, খরচ আর ইতিহাসও মুছে যাবে।`),
+        h("div", { style: { display: "flex", gap: 8 } },
+          h("button", { style: Object.assign({}, S.danger, { flex: 1 }), disabled: busy, onClick: del }, "নিশ্চিত — মুছে ফেলুন"),
+          h("button", { style: Object.assign({}, S.btn2, { flex: 1 }), onClick: () => setConfirmDelete(false) }, "বাতিল"))));
   }
 
   /* ---------------------------- 4. Create New Plan ---------------------------- */
@@ -191,6 +254,11 @@
     const [perMemberTarget, setPerMemberTarget] = useState("");
     const [errors, setErrors] = useState([]);
     const [busy, setBusy] = useState(false);
+    const slow = useSlowFlag(busy);
+    // B9: কোনো ঘর ঠিক করলেই পুরোনো ভুলের লেখা সাথে সাথে চলে যায়
+    const clearErrors = () => { if (errors.length) setErrors([]); };
+    const memberCount = participantMode === "all" ? (ctx.fam.members || []).length : participantUids.length;
+    const perMemberCalc = FPCore.perMemberTotal(perMemberTarget, memberCount);
     const toggleParticipant = (uid2) => setParticipantUids((us) => (us.includes(uid2) ? us.filter((u) => u !== uid2) : [...us, uid2]));
     const save = async () => {
       const draft = { title, type, targetAmount, startDate, endDate, description, participantMode, participantUids, perMemberTarget };
@@ -207,31 +275,37 @@
       catch (e) { setErrors([friendlyError(e)]); } finally { setBusy(false); }
     };
     return h(Sheet, { title: "নতুন পরিকল্পনা তৈরি করুন", onClose: close,
-      footer: h("button", { style: S.btn, disabled: busy, onClick: save }, busy ? "জমা হচ্ছে…" : "পরিকল্পনা জমা দিন") },
+      footer: h("div", null,
+        h("button", { style: S.btn, disabled: busy, onClick: save }, busy ? "জমা হচ্ছে…" : "পরিকল্পনা জমা দিন"),
+        slowHint(slow)) },
       errors.length > 0 && h("div", { style: { color: "var(--hk-danger)", fontSize: 13, marginBottom: 10 } }, errors.map((e, i) => h("div", { key: i }, "• " + e))),
       h("label", { style: S.label }, "পরিকল্পনার নাম *"),
-      h("input", { style: S.input, placeholder: "যেমন: Family Tour 2027", value: title, maxLength: 60, onChange: (e) => setTitle(e.target.value) }),
+      h("input", { style: S.input, placeholder: "যেমন: Family Tour 2027", value: title, maxLength: 60, onChange: (e) => { setTitle(e.target.value); clearErrors(); } }),
       h("label", { style: S.label }, "ধরন নির্বাচন করুন *"),
-      h("select", { style: S.input, value: type, onChange: (e) => setType(e.target.value) },
+      h("select", { style: S.input, value: type, onChange: (e) => { setType(e.target.value); clearErrors(); } },
         h("option", { value: "" }, "বেছে নিন"), FPCore.PLAN_TYPES.map((t) => h("option", { key: t.key, value: t.key }, `${t.icon} ${t.label}`))),
       h("label", { style: S.label }, "লক্ষ্য টাকা *"),
-      h("input", { style: S.input, inputMode: "decimal", placeholder: "যেমন: 50000", value: targetAmount, onChange: (e) => setTargetAmount(e.target.value) }),
+      h("input", { style: S.input, inputMode: "decimal", placeholder: "যেমন: 50000", value: targetAmount, onChange: (e) => { setTargetAmount(e.target.value); clearErrors(); } }),
       h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 } },
-        h("div", null, h("label", { style: S.label }, "শুরুর তারিখ *"), h("input", { type: "date", style: S.input, value: startDate, onChange: (e) => setStartDate(e.target.value) })),
-        h("div", null, h("label", { style: S.label }, "শেষ তারিখ *"), h("input", { type: "date", style: S.input, min: startDate, value: endDate, onChange: (e) => setEndDate(e.target.value) }))),
+        h("div", null, h("label", { style: S.label }, "শুরুর তারিখ *"), h(FPDateField, { value: startDate, label: "শুরুর তারিখ", onChange: (v) => { setStartDate(v); clearErrors(); } })),
+        h("div", null, h("label", { style: S.label }, "শেষ তারিখ *"), h(FPDateField, { value: endDate, label: "শেষ তারিখ", min: startDate, onChange: (v) => { setEndDate(v); clearErrors(); } }))),
       h("label", { style: S.label }, "বিবরণ"),
-      h("textarea", { style: Object.assign({}, S.input, { minHeight: 70 }), placeholder: "পরিকল্পনার বিস্তারিত লিখুন…", value: description, onChange: (e) => setDescription(e.target.value) }),
+      h("textarea", { style: Object.assign({}, S.input, { minHeight: 70 }), placeholder: "পরিকল্পনার বিস্তারিত লিখুন…", value: description, onChange: (e) => { setDescription(e.target.value); clearErrors(); } }),
       h("label", { style: S.label }, "কারা অংশ নেবে"),
       h("div", { style: { display: "flex", gap: 8, marginBottom: 10 } },
-        h("button", { style: S.chip(participantMode === "all"), onClick: () => setParticipantMode("all") }, "সকল সদস্য"),
-        h("button", { style: S.chip(participantMode === "selected"), onClick: () => setParticipantMode("selected") }, "নির্বাচিত সদস্য")),
+        h("button", { style: S.chip(participantMode === "all"), onClick: () => { setParticipantMode("all"); clearErrors(); } }, "সকল সদস্য"),
+        h("button", { style: S.chip(participantMode === "selected"), onClick: () => { setParticipantMode("selected"); clearErrors(); } }, "নির্বাচিত সদস্য")),
       participantMode === "selected" && h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 10 } },
         ctx.fam.members.map((m) => h("button", { key: m.uid, onClick: () => toggleParticipant(m.uid), style: { background: "none", border: "none", padding: 0, opacity: participantUids.includes(m.uid) ? 1 : 0.35 } }, h(Avatar, { m, size: 38 })))),
       h("label", { style: S.label }, "টাকা জমা হবে কীভাবে?"),
-      h("div", { style: { display: "flex", gap: 8, marginBottom: 10 } },
-        FPCore.CONTRIBUTION_MODES.map((c) => h("button", { key: c.key, style: S.chip(contributionMode === c.key), onClick: () => setContributionMode(c.key) }, c.label))),
+      h("div", { style: { display: "flex", gap: 8, marginBottom: 6 } },
+        FPCore.CONTRIBUTION_MODES.map((c) => h("button", { key: c.key, style: S.chip(contributionMode === c.key), onClick: () => { setContributionMode(c.key); clearErrors(); } }, c.label))),
+      h("div", { style: Object.assign({}, S.muted, { marginBottom: 10 }) }, (FPCore.CONTRIBUTION_MODES.find((c) => c.key === contributionMode) || {}).hint || ""),
       h("label", { style: S.label }, "সদস্য প্রতি লক্ষ্য (ঐচ্ছিক)"),
-      h("input", { style: S.input, inputMode: "decimal", placeholder: "যেমন: 10000", value: perMemberTarget, onChange: (e) => setPerMemberTarget(e.target.value) }));
+      h("input", { style: S.input, inputMode: "decimal", placeholder: "যেমন: 10000", value: perMemberTarget, onChange: (e) => { setPerMemberTarget(e.target.value); clearErrors(); } }),
+      perMemberCalc && h("div", { style: Object.assign({}, S.card, { marginTop: 0 }) },
+        h("div", null, `${bn(perMemberCalc.count)} জন × ৳${bn(perMemberCalc.per)} = ৳${bn(perMemberCalc.total)}`),
+        h("button", { style: Object.assign({}, S.btn2, { marginTop: 8 }), onClick: () => { setTargetAmount(String(perMemberCalc.total)); clearErrors(); } }, "লক্ষ্য টাকায় বসান")));
   }
 
   /* ---------------------------- 5. Plan Approval ---------------------------- */
@@ -241,6 +315,7 @@
     const [showReject, setShowReject] = useState(false);
     const [showChanges, setShowChanges] = useState(false);
     const [busy, setBusy] = useState(false);
+    const slow = useSlowFlag(busy);
     if (!plan) return h(Sheet, { title: "পরিকল্পনা অনুমোদন", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
     const creator = ctx.fam.members.find((m) => m.uid === plan.createdBy);
     const act = async (fn) => { setBusy(true); try { await fn(); close(); } catch (e) { ctx.toast(friendlyError(e)); setBusy(false); } };
@@ -266,7 +341,8 @@
         h("label", { style: S.label }, "প্রত্যাখ্যানের কারণ (ঐচ্ছিক)"),
         h("textarea", { style: Object.assign({}, S.input, { minHeight: 70 }), autoFocus: true, value: note, onChange: (e) => setNote(e.target.value) }),
         h("button", { style: Object.assign({}, S.danger, { marginBottom: 8, width: "100%" }), disabled: busy, onClick: () => act(() => window.FB.rejectPlan(ctx.familyId, plan.id, ctx.uid, ctx.me.name, note).then(() => ctx.toast("প্রত্যাখ্যান করা হয়েছে"))) }, "নিশ্চিত — প্রত্যাখ্যান করুন"),
-        h("button", { style: S.btn2, onClick: () => setShowReject(false) }, "বাতিল")));
+        h("button", { style: S.btn2, onClick: () => setShowReject(false) }, "বাতিল")),
+      slowHint(slow));
   }
 
   /* ---------------------------- 6. Add Contribution ---------------------------- */
@@ -277,41 +353,48 @@
     const [paymentMethod, setPaymentMethod] = useState(FPCore.PAYMENT_METHODS[0]);
     // কোন অ্যাকাউন্ট থেকে টাকা যাবে (মালিকের অনুমোদন পেলে মূল ব্যালেন্স থেকে এখান থেকেই কাটবে)
     const wallet = ctx.wallet || null;
+    // N2: Planning-এ ব্যাংক অ্যাকাউন্ট থাকে না — planningOptions-ই বাছাইয়ের তালিকা
+    const payOptions = wallet ? (wallet.planningOptions || wallet.options) : [];
     const [payAccount, setPayAccount] = useState("m:cash");
     const [note, setNote] = useState("");
     const [errors, setErrors] = useState([]);
     const [busy, setBusy] = useState(false);
+    const slow = useSlowFlag(busy);
+    // B9: কোনো ঘর ঠিক করলেই পুরোনো ভুলের লেখা সাথে সাথে চলে যায়
+    const clearErrors = () => { if (errors.length) setErrors([]); };
     if (!plan) return h(Sheet, { title: "অবদান যোগ করুন", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
+    // A2: লেখার সময়ই ব্যালেন্স/শূন্য/অ্যাকাউন্ট যাচাই — জমা বোতাম চাপার অপেক্ষা নয়
+    const liveV = claimedAmount === "" ? { ok: true, errors: [] } : FPCore.validateContributionDraft({ claimedAmount, date, payAccount, wallet });
     const save = async () => {
-      const v = FPCore.validateContributionDraft({ claimedAmount, date });
+      const v = FPCore.validateContributionDraft({ claimedAmount, date, payAccount, wallet });
       if (!v.ok) { setErrors(v.errors); return; }
-      if (wallet) {
-        const r = wallet.check(payAccount, v.claimedAmount);
-        if (!r.ok) { setErrors([`${r.label} অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই (আছে ৳${bn(r.balance)}, লাগবে ৳${bn(r.need)})।`]); return; }
-      }
       setErrors([]); setBusy(true);
       try {
-        await window.FB.addContribution(ctx.familyId, plan.id, { claimedAmount: v.claimedAmount, date, paymentMethod, payAccount: wallet ? payAccount : null, note }, ctx.uid, ctx.me.name);
+        await window.FB.addContribution(ctx.familyId, plan.id, { claimedAmount: v.claimedAmount, date, paymentMethod, payAccount, note }, ctx.uid, ctx.me.name);
         ctx.toast("অবদান জমা দেওয়া হয়েছে — যাচাইয়ের অপেক্ষায়"); close();
       } catch (e) { setErrors([friendlyError(e)]); } finally { setBusy(false); }
     };
     return h(Sheet, { title: "অবদান যোগ করুন", onClose: close,
-      footer: h("button", { style: S.btn, disabled: busy, onClick: save }, busy ? "জমা হচ্ছে…" : "জমা দিন") },
+      footer: h("div", null,
+        h("button", { style: S.btn, disabled: busy || !liveV.ok, onClick: save }, busy ? "জমা হচ্ছে…" : "জমা দিন"),
+        slowHint(slow)) },
       h("div", { style: Object.assign({}, S.card, { display: "flex", alignItems: "center", gap: 10 }) },
         h(FPIcon, { plan, size: 40 }),
         h("div", { style: { flex: 1 } }, h("div", { style: { fontWeight: 700 } }, plan.title), h(HBar, { pct: FPCore.progressPct(plan) }),
           h("div", { style: S.muted }, `৳${bn(FPCore.approvedTotal(plan))} / ${bn(plan.targetAmount)}`))),
       errors.length > 0 && h("div", { style: { color: "var(--hk-danger)", fontSize: 13, marginBottom: 10 } }, errors.map((e, i) => h("div", { key: i }, "• " + e))),
+      !liveV.ok && h("div", { role: "alert", style: { color: "var(--hk-danger)", fontSize: 13, marginBottom: 10, lineHeight: 1.5 } }, "⚠ " + liveV.errors[0]),
       h("label", { style: S.label }, "টাকার পরিমাণ *"),
-      h("input", { style: S.input, inputMode: "decimal", autoFocus: true, value: claimedAmount, onChange: (e) => setClaimedAmount(e.target.value) }),
+      h("input", { style: S.input, inputMode: "decimal", autoFocus: true, value: claimedAmount, onChange: (e) => { setClaimedAmount(e.target.value); clearErrors(); } }),
       h("label", { style: S.label }, "তারিখ *"),
-      h("input", { type: "date", style: S.input, max: today(), value: date, onChange: (e) => setDate(e.target.value) }),
+      h(FPDateField, { value: date, label: "তারিখ", max: today(), onChange: (v) => { setDate(v); clearErrors(); } }),
       h("label", { style: S.label }, "পেমেন্ট মাধ্যম"),
-      h("select", { style: S.input, value: paymentMethod, onChange: (e) => setPaymentMethod(e.target.value) }, FPCore.PAYMENT_METHODS.map((m) => h("option", { key: m, value: m }, m))),
+      h("select", { style: S.input, value: paymentMethod, onChange: (e) => { setPaymentMethod(e.target.value); clearErrors(); } }, FPCore.PAYMENT_METHODS.map((m) => h("option", { key: m, value: m }, FPCore.paymentMethodLabel(m)))),
       wallet && h("label", { style: S.label }, "কোন অ্যাকাউন্ট থেকে টাকা যাবে"),
-      wallet && h("select", { style: S.input, value: payAccount, onChange: (e) => setPayAccount(e.target.value) }, wallet.options.map((o) => h("option", { key: o.value, value: o.value }, `${o.label} — ব্যালেন্স ৳${bn(o.balance)}`))),
+      wallet && h("select", { style: S.input, value: payAccount, onChange: (e) => { setPayAccount(e.target.value); clearErrors(); } }, payOptions.map((o) => h("option", { key: o.value, value: o.value }, `${o.label} — ব্যালেন্স ৳${bn(o.balance)}`))),
+      h("div", { style: Object.assign({}, S.muted, { fontSize: 12, marginBottom: 10 }) }, "ℹ️ মালিক যাচাই করলেই তবে আপনার অ্যাকাউন্ট থেকে টাকা কাটবে — যাচাইয়ের আগে টাকা কাটবে না।"),
       h("label", { style: S.label }, "নোট (ঐচ্ছিক)"),
-      h("input", { style: S.input, value: note, onChange: (e) => setNote(e.target.value) }));
+      h("input", { style: S.input, placeholder: "যেমন: জানুয়ারির কিস্তি", value: note, onChange: (e) => { setNote(e.target.value); clearErrors(); } }));
   }
 
   /* ---------------------------- 7. Contribution Verification ---------------------------- */
@@ -320,6 +403,10 @@
     const [showReject, setShowReject] = useState(false);
     const [reason, setReason] = useState("");
     const [busy, setBusy] = useState(false);
+    const slow = useSlowFlag(busy);
+    // A5: টাইপ করা প্রাপ্ত টাকা দাবির কম হলে বাকি কত থাকবে, লেখার সময়ই দেখায়
+    const recv = FPCore.parseNum(amt);
+    const rem = recv > 0 && recv < c.claimedAmount ? FPCore.round2(c.claimedAmount - recv) : 0;
     const confirm = async () => {
       const received = FPCore.parseNum(amt);
       if (!(received > 0)) { ctx.toast("সঠিক পরিমাণ দিন"); return; }
@@ -335,14 +422,17 @@
     };
     return h("div", { style: S.card },
       h("div", { style: S.row }, h("span", { style: { fontWeight: 700 } }, liveName(ctx, c.memberUid, c.memberName)), h("b", null, `৳${bn(c.claimedAmount)}`)),
-      h("div", { style: Object.assign({}, S.muted, { marginBottom: 8 }) }, `${c.date ? formatDateBn(c.date).full : ""}${c.paymentMethod ? " · " + c.paymentMethod : ""}${c.note ? " · " + c.note : ""}`),
+      h("div", { style: Object.assign({}, S.muted, { marginBottom: 8 }) }, `${c.date ? formatDateBn(c.date).full : ""}${c.paymentMethod ? " · " + FPCore.paymentMethodLabel(c.paymentMethod) : ""}${c.note ? " · " + c.note : ""}`),
       !showReject ? h("div", null,
         h("div", { style: { display: "flex", gap: 6, marginBottom: 8 } },
           h("input", { style: Object.assign({}, S.input, { marginBottom: 0, flex: 1 }), inputMode: "decimal", value: amt, onChange: (e) => setAmt(e.target.value) }),
           h("span", { style: { alignSelf: "center", fontSize: 12 } }, "প্রাপ্ত পরিমাণ")),
+        rem > 0 && h("div", { style: { color: "var(--hk-gold)", fontSize: 13, marginBottom: 8 } }, `আংশিক হবে — বাকি ৳${bn(rem)} থাকবে`),
+        h("div", { style: Object.assign({}, S.muted, { fontSize: 12, marginBottom: 8 }) }, "যাচাই করলে অবদানকারীর অ্যাপে সিঙ্ক হলে টাকা কাটবে — যাচাই নিজে টাকা কাটে না।"),
         h("div", { style: { display: "flex", gap: 8 } },
           h("button", { style: Object.assign({}, S.btn, { flex: 1 }), disabled: busy, onClick: confirm }, "✓ টাকা পেয়েছি"),
-          h("button", { style: Object.assign({}, S.danger, { flex: 1 }), disabled: busy, onClick: () => setShowReject(true) }, "✕ প্রত্যাখ্যান")))
+          h("button", { style: Object.assign({}, S.danger, { flex: 1 }), disabled: busy, onClick: () => setShowReject(true) }, "✕ প্রত্যাখ্যান")),
+        slowHint(slow))
         : h("div", null,
           h("input", { style: S.input, placeholder: "প্রত্যাখ্যানের কারণ (ঐচ্ছিক)", autoFocus: true, value: reason, onChange: (e) => setReason(e.target.value) }),
           h("div", { style: { display: "flex", gap: 8 } },
@@ -362,10 +452,20 @@
       pending.length === 0 && resolved.length === 0 && h(Empty, { icon: "✅", title: "কোনো অবদান নেই", text: "এখনো কেউ অবদান জমা দেয়নি।" }),
       pending.map((c) => h(FPVerifyRow, { key: c.id, ctx, plan, c })),
       resolved.length > 0 && h("div", { style: Object.assign({}, S.muted, { margin: "14px 0 6px" }) }, "আগের যাচাইকৃত অবদান"),
-      resolved.map((c) => h("div", { key: c.id, style: Object.assign({}, S.card, { opacity: 0.8 }) },
-        h("div", { style: S.row }, h("span", null, liveName(ctx, c.memberUid, c.memberName)), h("span", { style: { display: "flex", alignItems: "center", gap: 6 } },
-          h("b", null, `৳${bn(c.status === "rejected" ? c.claimedAmount : c.receivedAmount)}`),
-          h("span", { style: S.pill(...FP_TONE[FPCore.CONTRIBUTION_STATUS_LABEL[c.status].tone]) }, FPCore.CONTRIBUTION_STATUS_LABEL[c.status].label))))));
+      resolved.map((c) => {
+        const rem = FPCore.contributionRemainder(c);
+        const methodNote = [FPCore.paymentMethodLabel(c.paymentMethod), c.note].filter(Boolean).join(" · ");
+        const detail = c.status === "partial"
+          ? `দাবি ৳${bn(c.claimedAmount)} · পেয়েছি ৳${bn(c.receivedAmount)} · বাকি ৳${bn(rem)}`
+          : c.status === "approved"
+            ? `দাবি ৳${bn(c.claimedAmount)} · পেয়েছি ৳${bn(c.receivedAmount)}`
+            : `দাবি ৳${bn(c.claimedAmount)}`;
+        return h("div", { key: c.id, style: Object.assign({}, S.card, { opacity: 0.8 }) },
+          h("div", { style: S.row }, h("span", null, liveName(ctx, c.memberUid, c.memberName)), h("span", { style: { display: "flex", alignItems: "center", gap: 6 } },
+            h("b", null, `৳${bn(c.status === "rejected" ? c.claimedAmount : c.receivedAmount)}`),
+            h("span", { style: S.pill(...FP_TONE[FPCore.CONTRIBUTION_STATUS_LABEL[c.status].tone]) }, FPCore.CONTRIBUTION_STATUS_LABEL[c.status].label))),
+          h("div", { style: S.muted }, detail + (methodNote ? ` · ${methodNote}` : "")));
+      }));
   }
 
   /* ---------------------------- 8. Member Contributions ---------------------------- */
@@ -379,10 +479,39 @@
           h("span", null, "সদস্য"), h("span", null, "পরিমাণ"), h("span", null, "স্থিতি")),
         rows.map((r) => h("div", { key: r.uid || r.name, style: Object.assign({}, S.row, { padding: "8px 0", borderBottom: "1px solid var(--hk-border-light)" }) },
           h("span", null, r.name), h("span", null, `৳${bn(r.approved)}`),
-          h("span", null, r.pending > 0 ? h("span", { style: S.pill(...FP_TONE.warn) }, `যাচাই অপেক্ষায় ৳${bn(r.pending)}`) : h("span", { style: S.pill(...FP_TONE.ok) }, "অনুমোদিত"))))),
+          h("span", null, r.pending > 0 ? h("span", { style: S.pill(...FP_TONE.warn) }, `যাচাই অপেক্ষায় ৳${bn(r.pending)}`)
+            : r.remaining > 0 ? h("span", { style: S.pill(...FP_TONE.warn) }, `বাকি ৳${bn(r.remaining)}`)
+            : h("span", { style: S.pill(...FP_TONE.ok) }, "অনুমোদিত"))))),
       h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 } },
         h(FPStatRow, { label: "মোট সংগ্রহ (অনুমোদিত)", value: `৳${bn(FPCore.approvedTotal(plan))}` }),
         h(FPStatRow, { label: "লক্ষ্য টাকা", value: `৳${bn(plan.targetAmount)}` })));
+  }
+
+  /* ---------------------------- 8b. All Members (B4) ---------------------------- */
+  // কার্ডে শুধু ৫ জনের ছবি দেখায় — চাপলে এখানে পুরো সদস্য তালিকা আসে,
+  // প্রত্যেকের অনুমোদিত / পেন্ডিং / বাকি (আংশিক) টাকাসহ।
+  function FPAllMembersSheet({ ctx, planId, close }) {
+    const plan = (ctx.fam.plans || []).find((p) => p.id === planId);
+    if (!plan) return h(Sheet, { title: "সব সদস্য", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
+    const participants = plan.participantMode === "all" ? ctx.fam.members : ctx.fam.members.filter((m) => (plan.participantUids || []).includes(m.uid));
+    const rows = FPCore.memberContributionRows(plan, ctx.fam.members);
+    const byUid = {};
+    rows.forEach((r) => { byUid[r.uid || r.name] = r; });
+    return h(Sheet, { title: "সব সদস্য", onClose: close },
+      h("div", { style: Object.assign({}, S.card, { display: "flex", alignItems: "center", gap: 10 }) },
+        h(FPIcon, { plan, size: 40 }), h("div", { style: { fontWeight: 700 } }, plan.title),
+        h("span", { style: Object.assign({}, S.muted, { marginLeft: "auto" }) }, `${bn(participants.length)} জন`)),
+      participants.length === 0 ? h(Empty, { icon: "👨‍👩‍👧", title: "কোনো সদস্য নেই", text: "" }) : h("div", { style: S.card },
+        participants.map((m) => {
+          const r = byUid[m.uid] || { approved: 0, pending: 0, remaining: 0 };
+          return h("div", { key: m.uid, style: Object.assign({}, S.row, { padding: "8px 0", borderBottom: "1px solid var(--hk-border-light)" }) },
+            h("span", { style: { display: "flex", alignItems: "center", gap: 8 } }, h(Avatar, { m, size: 30 }), h("span", null, m.name)),
+            h("span", { style: { textAlign: "right" } },
+              r.approved > 0 && h("div", null, `৳${bn(r.approved)}`),
+              r.pending > 0 && h("div", { style: Object.assign({}, S.muted, { fontSize: 12 }) }, `যাচাই অপেক্ষায় ৳${bn(r.pending)}`),
+              r.remaining > 0 && h("div", { style: { color: "var(--hk-gold)", fontSize: 12 } }, `বাকি ৳${bn(r.remaining)}`),
+              r.approved === 0 && r.pending === 0 && r.remaining === 0 && h("div", { style: S.muted }, "—")));
+        })));
   }
 
   /* ---------------------------- 9. Expense / Spending ---------------------------- */
@@ -391,10 +520,14 @@
     const [showForm, setShowForm] = useState(false);
     const [title, setTitle] = useState(""); const [amount, setAmount] = useState(""); const [date, setDate] = useState(today()); const [note, setNote] = useState("");
     const [errors, setErrors] = useState([]); const [busy, setBusy] = useState(false);
+    const slow = useSlowFlag(busy);
+    // B9: কোনো ঘর ঠিক করলেই পুরোনো ভুলের লেখা সাথে সাথে চলে যায়
+    const clearErrors = () => { if (errors.length) setErrors([]); };
     if (!plan) return h(Sheet, { title: "ব্যয়/খরচের হিসাব", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
     const canAdd = ctx.vis.write;
     const add = async () => {
-      const v = FPCore.validateExpenseDraft({ title, amount, date });
+      // A1: খরচ জমা টাকার (অনুমোদিত অবদান − অনুমোদিত খরচ) বেশি হতে পারে না
+      const v = FPCore.validateExpenseDraft({ title, amount, date }, FPCore.remainingAfterSpend(plan));
       if (!v.ok) { setErrors(v.errors); return; }
       setErrors([]); setBusy(true);
       try {
@@ -403,6 +536,8 @@
       } catch (e) { setErrors([friendlyError(e)]); } finally { setBusy(false); }
     };
     const expenses = (plan.expenses || []).slice().reverse();
+    // A1 live: লেখার সময়ই জানায় জমা টাকার চেয়ে বেশি খরচ লিখলে
+    const liveV = amount === "" ? { ok: true, errors: [] } : FPCore.validateExpenseDraft({ title, amount, date }, FPCore.remainingAfterSpend(plan));
     return h(Sheet, { title: "ব্যয়/খরচের হিসাব", onClose: close,
       footer: canAdd && !showForm && h("button", { style: S.btn, onClick: () => setShowForm(true) }, "+ খরচ যোগ করুন") },
       h("div", { style: Object.assign({}, S.card, { display: "flex", alignItems: "center", gap: 10 }) },
@@ -418,13 +553,15 @@
         h(FPStatRow, { label: "বাকি আছে", value: `৳${bn(FPCore.remainingAfterSpend(plan))}` })),
       showForm && h("div", { style: S.card },
         errors.length > 0 && h("div", { style: { color: "var(--hk-danger)", fontSize: 13, marginBottom: 8 } }, errors.map((e, i) => h("div", { key: i }, "• " + e))),
-        h("label", { style: S.label }, "খরচের নাম *"), h("input", { style: S.input, autoFocus: true, value: title, onChange: (e) => setTitle(e.target.value) }),
-        h("label", { style: S.label }, "পরিমাণ *"), h("input", { style: S.input, inputMode: "decimal", value: amount, onChange: (e) => setAmount(e.target.value) }),
-        h("label", { style: S.label }, "তারিখ *"), h("input", { type: "date", style: S.input, max: today(), value: date, onChange: (e) => setDate(e.target.value) }),
-        h("label", { style: S.label }, "নোট (ঐচ্ছিক)"), h("input", { style: S.input, value: note, onChange: (e) => setNote(e.target.value) }),
+        !liveV.ok && h("div", { role: "alert", style: { color: "var(--hk-danger)", fontSize: 13, marginBottom: 8, lineHeight: 1.5 } }, "⚠ " + liveV.errors[0]),
+        h("label", { style: S.label }, "খরচের নাম *"), h("input", { style: S.input, autoFocus: true, value: title, onChange: (e) => { setTitle(e.target.value); clearErrors(); } }),
+        h("label", { style: S.label }, "পরিমাণ *"), h("input", { style: S.input, inputMode: "decimal", value: amount, onChange: (e) => { setAmount(e.target.value); clearErrors(); } }),
+        h("label", { style: S.label }, "তারিখ *"), h(FPDateField, { value: date, label: "তারিখ", max: today(), onChange: (v) => { setDate(v); clearErrors(); } }),
+        h("label", { style: S.label }, "নোট (ঐচ্ছিক)"), h("input", { style: S.input, value: note, onChange: (e) => { setNote(e.target.value); clearErrors(); } }),
         h("div", { style: { display: "flex", gap: 8 } },
-          h("button", { style: Object.assign({}, S.btn, { flex: 1 }), disabled: busy, onClick: add }, busy ? "যোগ হচ্ছে…" : "যোগ করুন"),
-          h("button", { style: Object.assign({}, S.btn2, { flex: 1 }), onClick: () => setShowForm(false) }, "বাতিল"))));
+          h("button", { style: Object.assign({}, S.btn, { flex: 1 }), disabled: busy || !liveV.ok, onClick: add }, busy ? "যোগ হচ্ছে…" : "যোগ করুন"),
+          h("button", { style: Object.assign({}, S.btn2, { flex: 1 }), onClick: () => setShowForm(false) }, "বাতিল")),
+        slowHint(slow)));
   }
 
   /* ---------------------------- 10. My Planning ---------------------------- */
@@ -492,6 +629,9 @@
     const [endDate, setEndDate] = useState(plan ? plan.endDate : "");
     const [description, setDescription] = useState(plan ? plan.description : "");
     const [errors, setErrors] = useState([]); const [busy, setBusy] = useState(false);
+    const slow = useSlowFlag(busy);
+    // B9: কোনো ঘর ঠিক করলেই পুরোনো ভুলের লেখা সাথে সাথে চলে যায়
+    const clearErrors = () => { if (errors.length) setErrors([]); };
     if (!plan) return h(Sheet, { title: "পরিকল্পনা সম্পাদনা", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
     const isResubmit = plan.status === "changes_requested";
     const save = async () => {
@@ -506,13 +646,15 @@
       } catch (e) { setErrors([friendlyError(e)]); } finally { setBusy(false); }
     };
     return h(Sheet, { title: "পরিকল্পনা সম্পাদনা", onClose: close,
-      footer: h("button", { style: S.btn, disabled: busy, onClick: save }, busy ? "সংরক্ষণ হচ্ছে…" : (isResubmit ? "পরিবর্তন করে আবার জমা দিন" : "পরিবর্তন সংরক্ষণ")) },
+      footer: h("div", null,
+        h("button", { style: S.btn, disabled: busy, onClick: save }, busy ? "সংরক্ষণ হচ্ছে…" : (isResubmit ? "পরিবর্তন করে আবার জমা দিন" : "পরিবর্তন সংরক্ষণ")),
+        slowHint(slow)) },
       errors.length > 0 && h("div", { style: { color: "var(--hk-danger)", fontSize: 13, marginBottom: 10 } }, errors.map((e, i) => h("div", { key: i }, "• " + e))),
-      h("label", { style: S.label }, "পরিকল্পনার নাম"), h("input", { style: S.input, value: title, onChange: (e) => setTitle(e.target.value) }),
-      h("label", { style: S.label }, "ধরন"), h("select", { style: S.input, value: type, onChange: (e) => setType(e.target.value) }, FPCore.PLAN_TYPES.map((t) => h("option", { key: t.key, value: t.key }, `${t.icon} ${t.label}`))),
-      h("label", { style: S.label }, "লক্ষ্য টাকা"), h("input", { style: S.input, inputMode: "decimal", value: targetAmount, onChange: (e) => setTargetAmount(e.target.value) }),
-      h("label", { style: S.label }, "শেষ তারিখ"), h("input", { type: "date", style: S.input, value: endDate, onChange: (e) => setEndDate(e.target.value) }),
-      h("label", { style: S.label }, "বিবরণ"), h("textarea", { style: Object.assign({}, S.input, { minHeight: 70 }), value: description, onChange: (e) => setDescription(e.target.value) }));
+      h("label", { style: S.label }, "পরিকল্পনার নাম"), h("input", { style: S.input, value: title, onChange: (e) => { setTitle(e.target.value); clearErrors(); } }),
+      h("label", { style: S.label }, "ধরন"), h("select", { style: S.input, value: type, onChange: (e) => { setType(e.target.value); clearErrors(); } }, FPCore.PLAN_TYPES.map((t) => h("option", { key: t.key, value: t.key }, `${t.icon} ${t.label}`))),
+      h("label", { style: S.label }, "লক্ষ্য টাকা"), h("input", { style: S.input, inputMode: "decimal", value: targetAmount, onChange: (e) => { setTargetAmount(e.target.value); clearErrors(); } }),
+      h("label", { style: S.label }, "শেষ তারিখ"), h(FPDateField, { value: endDate, label: "শেষ তারিখ", min: plan.startDate, onChange: (v) => { setEndDate(v); clearErrors(); } }),
+      h("label", { style: S.label }, "বিবরণ"), h("textarea", { style: Object.assign({}, S.input, { minHeight: 70 }), value: description, onChange: (e) => { setDescription(e.target.value); clearErrors(); } }));
   }
 
   /* ---------------------------- 15. Complete Plan ---------------------------- */
@@ -551,6 +693,7 @@
     if (t === "plan-contribute") return h(FPAddContributionSheet, { ctx, planId: sheet.planId, close });
     if (t === "plan-verify") return h(FPVerificationSheet, { ctx, planId: sheet.planId, close });
     if (t === "plan-members") return h(FPMemberContributionsSheet, { ctx, planId: sheet.planId, close });
+    if (t === "plan-all-members") return h(FPAllMembersSheet, { ctx, planId: sheet.planId, close });
     if (t === "plan-expenses") return h(FPExpensesSheet, { ctx, planId: sheet.planId, close });
     if (t === "plan-mine") return h(FPMySheet, { ctx, close });
     if (t === "plan-owner-center") return h(FPOwnerCenterSheet, { ctx, close });
