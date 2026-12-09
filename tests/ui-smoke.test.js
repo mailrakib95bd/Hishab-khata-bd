@@ -108,6 +108,7 @@ function fakeFB(me) {
   ];
   const calls = [];
   const plans = [];
+  const notifications = []; // N1: যাচাইয়ের নোটিফিকেশন রেকর্ড — ফিড UI নেই, শুধু লেখা হয়
   const planSubs = [];
   // বাজার তালিকা: L1 আব্বু → রাকিব (running) · L2 রাকিব → আব্বু (running) · L3 রাকিব → আব্বু (completed)
   const mkItem = (id, name, q, unit, est, extra) => Object.assign(FSCore.item({ id, name, categoryId: Core.DEFAULT_CATEGORIES[0].id, quantity: q, unit, estUnitPrice: est, note: "" }), extra || {});
@@ -126,7 +127,7 @@ function fakeFB(me) {
   const memberSubs = [];
   const emitMembers = () => memberSubs.forEach((cb) => cb(members.slice()));
   const fb = {
-    calls, emailVerified: () => true, signInGoogle: async () => {},
+    calls, notifications, emailVerified: () => true, signInGoogle: async () => {},
     myFamilies: async () => [{ id: "f1", name: "হোসেন পরিবার", ownerId: "u1", memberUids: ["u1", "u2"], settings: { icon: "🏠" } }],
     myIncomingInvitations: async () => [],
     familyMembers: async () => members,
@@ -180,31 +181,58 @@ function fakeFB(me) {
     rejectPlan(fid, id, uid2, name, reason) { calls.push(["rejectPlan", fid, id, reason]); return this._mutatePlan(fid, id, (p) => FPCore.rejectPlan(p, uid2, name, reason)); },
     requestPlanChanges(fid, id, uid2, name, note) { calls.push(["requestPlanChanges", fid, id, note]); return this._mutatePlan(fid, id, (p) => FPCore.requestPlanChanges(p, uid2, name, note)); },
     resubmitPlan(fid, id, uid2, name, patch) { calls.push(["resubmitPlan", fid, id, patch]); return this._mutatePlan(fid, id, (p) => Object.assign(FPCore.resubmitPlan(p, uid2, name), patch || {})); },
-    editPlan(fid, id, uid2, name, patch) { calls.push(["editPlan", fid, id, patch]); return this._mutatePlan(fid, id, (p) => Object.assign({}, p, patch)); },
+    editPlan(fid, id, uid2, name, patch) { calls.push(["editPlan", fid, id, patch]); return this._mutatePlan(fid, id, (p) => Object.assign({}, p, patch, { lastModifiedBy: uid2, lastModifiedAt: Date.now(), auditLog: FPCore.appendPlanAudit(p.auditLog, FPCore.auditEntry(uid2, name, "plan_edited", "পরিকল্পনা সম্পাদনা করেছেন")) })); },
     completePlan(fid, id, uid2, name) { calls.push(["completePlan", fid, id]); return this._mutatePlan(fid, id, (p) => FPCore.completePlan(p, uid2, name)); },
     deletePlan: async (fid, id) => { calls.push(["deletePlan", fid, id]); const i = plans.findIndex((p) => p.id === id); if (i !== -1) plans.splice(i, 1); emitPlans(); },
     addContribution(fid, id, draft, uid2, name) {
       calls.push(["addContribution", fid, id, draft]);
       return this._mutatePlan(fid, id, (p) => {
         const c = FPCore.contribution(Object.assign({}, draft, { memberUid: uid2, memberName: name }));
-        return { contributions: [...(p.contributions || []), c] };
+        // B7: আসল addContribution-এর মতোই অডিটে মাধ্যম আর নোট থাকে
+        const method = FPCore.paymentMethodLabel(c.paymentMethod);
+        const details = `${name} ৳${c.claimedAmount} অবদান যোগ করেছেন${method ? ` · ${method}` : ""}${c.note ? ` · নোট: ${c.note}` : ""}`;
+        return {
+          contributions: [...(p.contributions || []), c],
+          auditLog: FPCore.appendPlanAudit(p.auditLog, FPCore.auditEntry(uid2, name, "contribution_added", details)),
+        };
       });
     },
-    verifyContribution(fid, id, cid, status, receivedAmount, uid2, name, reason) {
+    async verifyContribution(fid, id, cid, status, receivedAmount, uid2, name, reason) {
       calls.push(["verifyContribution", fid, id, cid, status, receivedAmount]);
-      return this._mutatePlan(fid, id, (p) => {
+      const next = await this._mutatePlan(fid, id, (p) => {
         const contributions = (p.contributions || []).map((c) => (c.id !== cid ? c : Object.assign({}, c, {
           status, receivedAmount: status === "rejected" ? null : FPCore.round2(receivedAmount != null ? receivedAmount : c.claimedAmount),
-          verifiedBy: uid2, verifiedByName: name, rejectionReason: status === "rejected" ? (reason || "") : "",
+          verifiedBy: uid2, verifiedByName: name, verifiedAt: Date.now(), rejectionReason: status === "rejected" ? (reason || "") : "",
         })));
-        return FPCore.refreshAchievedStatus(Object.assign({}, p, { contributions }));
+        const c = contributions.find((x) => x.id === cid);
+        // B7: আসল verifyContribution-এর মতোই অডিটে মাধ্যম আর নোট থাকে
+        const method = FPCore.paymentMethodLabel(c.paymentMethod);
+        const extra = `${method ? ` · ${method}` : ""}${c.note ? ` · নোট: ${c.note}` : ""}`;
+        const label = status === "rejected" ? `${c.memberName}-এর ৳${c.claimedAmount} অবদান প্রত্যাখ্যান করেছেন${extra}`
+          : status === "partial" ? `${c.memberName}-এর ৳${c.claimedAmount} দাবির মধ্যে ৳${c.receivedAmount} গ্রহণ করেছেন${extra}`
+          : `${c.memberName}-এর ৳${c.claimedAmount} অবদান পেয়েছেন বলে নিশ্চিত করেছেন${extra}`;
+        const withLog = Object.assign({}, p, { contributions, auditLog: FPCore.appendPlanAudit(p.auditLog, FPCore.auditEntry(uid2, name, "contribution_verified", label)) });
+        return FPCore.refreshAchievedStatus(withLog);
       });
+      // N1: আসল verifyContribution-এর মতোই অনুমোদনে অবদানকারীকে নোটিফিকেশন লেখা হয়
+      if (next && (status === "approved" || status === "partial")) {
+        const c = (next.contributions || []).find((x) => x.id === cid);
+        if (c && c.memberUid) {
+          const n = FPCore.contributionApprovedNotification(next, c, name);
+          if (n) await this.notifyMember(fid, n);
+        }
+      }
+      return next;
     },
+    notifyMember: async (fid, n) => { calls.push(["notifyMember", fid, n]); const id = "nt" + (notifications.length + 1); notifications.push(Object.assign({}, n, { id, createdAt: Date.now(), read: false })); return id; },
     addExpense(fid, id, draft, uid2, name, autoApprove) {
       calls.push(["addExpense", fid, id, draft]);
       return this._mutatePlan(fid, id, (p) => {
         const e = FPCore.expense(Object.assign({}, draft, { addedBy: uid2, addedByName: name, status: (autoApprove || !p.expenseApprovalRequired) ? "approved" : "pending" }));
-        return { expenses: [...(p.expenses || []), e] };
+        return {
+          expenses: [...(p.expenses || []), e],
+          auditLog: FPCore.appendPlanAudit(p.auditLog, FPCore.auditEntry(uid2, name, "expense_added", `${name} "${e.title}"-এ ৳${e.amount} খরচ যোগ করেছেন${e.status === "pending" ? " (অনুমোদন অপেক্ষায়)" : ""}${e.note ? ` · নোট: ${e.note}` : ""}`)),
+        };
       });
     },
     setProductCategory: async (fid, pid, catId) => { calls.push(["setProductCategory", fid, pid, catId]); },
@@ -397,10 +425,18 @@ async function boot(userUid, extra) {
   await clickTab("হোম"); await click("বাজার যোগ করুন"); has("নতুন বাজার যোগ করুন"); ok("add-purchase sheet"); await back();
 
   // ---- Family Planning: create → approve → contribute → verify → complete ----
+  // A6: অবদান জমা দিতে অ্যাকাউন্ট বাছা বাধ্যতামূলক — তাই Planning-এর আগে
+  // ওয়ালেট বসানো হয় (ক্যাশ ৳১,০০,০০০; ৬০,০০০৳ অবদান এখান থেকে যাবে)
+  testWallet = walletWith({ cash: 100000, bkash: 100 });
   await boot("u1", "full-planning"); has("মোট পরিকল্পনা"); ok("planning dashboard opens from its own place");
   await click("+ নতুন পরিকল্পনা তৈরি করুন"); has("নতুন পরিকল্পনা তৈরি করুন"); ok("create-plan sheet");
   await click("পরিকল্পনা জমা দিন"); has("নাম লিখুন"); ok("empty create-plan draft is rejected with field-level errors");
   await setv("যেমন: Family Tour 2027", "Family Tour 2027");
+  hasNot("নাম লিখুন"); ok("B9: fixing the title clears the stale validation error right away");
+  // B10: জমার ধরনের হিন্ট আর সদস্য-প্রতি লক্ষ্যের হিসাব চোখে দেখা যায়
+  has("মাসিক বা একবারে — যেকোনোভাবে জমা দেওয়া যাবে"); ok("B10: contribution-mode hint is visible for the default উভয় mode");
+  await setv("যেমন: 10000", "10000");
+  has("২ জন × ৳১০০০০ = ৳২০০০০"); has("লক্ষ্য টাকায় বসান"); ok("B10: per-member target × members shows the computed total (2 members × ৳10,000)");
   { const typeSel = find(tree, (x) => x.host === "select")[0]; assert(typeSel, "plan type select not found");
     typeSel.props.onChange({ target: { value: "travel" } }); await tick(); }
   await setv("যেমন: 50000", "60000");
@@ -414,6 +450,14 @@ async function boot(userUid, extra) {
   has("Family Tour 2027"); ok("new plan created (pending_approval) and shown back on the home screen");
 
   await click("Family Tour 2027"); has("পেন্ডিং"); has("অনুমোদনের অপেক্ষায়"); ok("plan details: pending-approval banner shown");
+  // B4: সদস্যের কার্ড চাপলে পুরো সদস্য তালিকা খোলে (কার্ডে শুধু ৫ জনের ছবি)
+  await click("২ জন সদস্য"); has("সব সদস্য"); has("রাকিব"); has("আব্বু"); ok("B4: member card opens the full member list");
+  await back(); has("পেন্ডিং");
+  // B2: পেন্ডিং পরিকল্পনাতেও সম্পাদনা বোতাম থাকে — খুলে সংরক্ষণ করলে editPlan যায়
+  await click("সম্পাদনা"); has("পরিকল্পনা সম্পাদনা"); ok("B2: pending plan has an Edit button and the edit sheet opens");
+  await click("পরিবর্তন সংরক্ষণ"); await tick(6);
+  assert(win.FB.calls.find((c) => c[0] === "editPlan"), "editPlan not called from the pending-plan edit sheet");
+  has("পেন্ডিং"); ok("B2: saving the pending-plan edit calls editPlan and returns to details, status still pending_approval");
   await click("অনুমোদন করুন"); has("পরিকল্পনা অনুমোদন"); has("Family Tour 2027"); ok("plan-approval screen (owner view)");
   await click("অনুমোদন করুন"); await tick(6);
   assert(win.FB.calls.find((c) => c[0] === "approvePlan"), "approvePlan not called");
@@ -421,7 +465,10 @@ async function boot(userUid, extra) {
 
   await click("টাকা যোগ করুন"); has("অবদান যোগ করুন");
   { const amt = find(tree, (x) => x.host === "input" && x.props.inputMode === "decimal")[0]; assert(amt, "contribution amount input not found");
-    amt.props.onChange({ target: { value: "60000" } }); await tick(); }
+    // A2: লেখার সময়ই সতর্কবার্তা — ব্যালেন্সের বেশি (৯,৯৯,৯৯৯৳) আর শূন্য (০৳) দুটোই
+    amt.props.onChange({ target: { value: "999999" } }); await tick(); has("পর্যাপ্ত ব্যালেন্স নেই");
+    amt.props.onChange({ target: { value: "0" } }); await tick(); has("পরিমাণ দিন");
+    amt.props.onChange({ target: { value: "60000" } }); await tick(); hasNot("পর্যাপ্ত ব্যালেন্স নেই"); hasNot("পরিমাণ দিন"); }
   await click("জমা দিন"); await tick(6);
   const contribCall = win.FB.calls.find((c) => c[0] === "addContribution");
   assert(contribCall, "addContribution not called"); assert.strictEqual(contribCall[3].claimedAmount, 60000);
@@ -435,11 +482,63 @@ async function boot(userUid, extra) {
   assert(verifyCall, "verifyContribution not called");
   assert.strictEqual(verifyCall[4], "approved"); assert.strictEqual(verifyCall[5], 60000);
   ok("Rule 4: Owner confirming ৳60,000 received moves it from pending straight to the official (approved) total");
+  // N1: অনুমোদনের সাথে সাথে অবদানকারীর জন্য নোটিফিকেশন রেকর্ড লেখা হয়
+  assert.strictEqual(win.FB.notifications.length, 1, "exactly one approval notification expected");
+  assert.strictEqual(win.FB.notifications[0].toUid, "u1");
+  assert.strictEqual(win.FB.notifications[0].title, "অবদান জমা হয়েছে");
+  assert(win.FB.notifications[0].body.includes("৬০,০০০"), "notification body must name the received amount");
+  assert(win.FB.calls.find((c) => c[0] === "notifyMember"), "notifyMember not called");
+  ok("N1: approving a contribution writes a notification for the contributor (৳60,000, to u1)");
 
   await click("Family Tour 2027"); has("লক্ষ্য পূর্ণ"); has("সম্পন্ন করুন"); ok("point: approved collection reaching the target auto-flips status to target_achieved, and shows সম্পন্ন করুন for the owner");
+  // B7: ইতিহাসে অবদানের মাধ্যম (ক্যাশ) আর যাচাইয়ের লেখা দেখা যায়
+  await click("ইতিহাস / অডিট লগ"); has("ইতিহাস / অডিট লগ"); has("ক্যাশ"); has("পেয়েছেন বলে নিশ্চিত করেছেন");
+  ok("B7: audit log entries carry the payment method (ক্যাশ) and the verification note");
+  await back(); has("লক্ষ্য পূর্ণ");
+  // A1: জমা টাকার বেশি খরচ লিখলে লেখার সময়ই আটকায় — বাকি কখনো মাইনাস হয় না
+  await click("খরচের হিসাব"); has("ব্যয়/খরচের হিসাব");
+  await click("+ খরচ যোগ করুন");
+  { const setExpense = async (title, amt2) => {
+      const t = find(tree, (x) => x.host === "input" && x.props.autoFocus)[0]; assert(t, "expense title input not found");
+      t.props.onChange({ target: { value: title } }); await tick();
+      const a = find(tree, (x) => x.host === "input" && x.props.inputMode === "decimal")[0]; assert(a, "expense amount input not found");
+      a.props.onChange({ target: { value: amt2 } }); await tick(); };
+    await setExpense("টিকিট", "70000"); has("খরচ জমা টাকার বেশি হতে পারে না");
+    await setExpense("টিকিট", "100"); hasNot("খরচ জমা টাকার বেশি হতে পারে না"); }
+  await click("যোগ করুন"); await tick(6);
+  assert(win.FB.calls.find((c) => c[0] === "addExpense"), "addExpense not called");
+  ok("A1: expense above the collected ৳60,000 warns live and is blocked; ৳100 within funds saves");
+  await back(); has("লক্ষ্য পূর্ণ");
   await click("সম্পন্ন করুন"); await tick(6);
   assert(win.FB.calls.find((c) => c[0] === "completePlan"), "completePlan not called on opening the Complete Plan screen");
   has("🎉"); has("সম্পন্ন"); ok("Complete Plan screen auto-finalizes and shows the celebration summary");
+  // A3: মুছে ফেলার বোতাম এখন অ্যাপের ভেতরেই নিশ্চিতকরণ চায় (window.confirm নয়)
+  await click("হোমে ফিরুন"); has("Family Tour 2027");
+  await click("Family Tour 2027"); has("সম্পন্ন");
+  await click("পরিকল্পনাটি মুছে ফেলুন"); has("পরিকল্পনাটি মুছে ফেলবেন?");
+  await click("বাতিল"); hasNot("পরিকল্পনাটি মুছে ফেলবেন?");
+  assert(!win.FB.calls.find((c) => c[0] === "deletePlan"), "cancel must not delete the plan");
+  await click("পরিকল্পনাটি মুছে ফেলুন"); await click("নিশ্চিত — মুছে ফেলুন"); await tick(6);
+  assert(win.FB.calls.find((c) => c[0] === "deletePlan"), "deletePlan not called after in-app confirmation");
+  hasNot("Family Tour 2027"); ok("A3: delete asks inside the app — cancel keeps the plan, confirm deletes it");
+  // B5: জমা দিতে ৫ সেকেন্ডের বেশি লাগলে "অপেক্ষা করুন" জানানো হয়, বোতাম নিজে থেকে ছাড়ে না
+  const origCreate = win.FB.createPlan;
+  win.FB.createPlan = async (...a) => { await new Promise((r) => setTimeout(r, 6000)); return origCreate(...a); };
+  await click("+ নতুন পরিকল্পনা তৈরি করুন"); has("নতুন পরিকল্পনা তৈরি করুন");
+  await setv("যেমন: Family Tour 2027", "টেস্ট — ধীর জমা");
+  { const typeSel = find(tree, (x) => x.host === "select")[0]; assert(typeSel, "plan type select not found");
+    typeSel.props.onChange({ target: { value: "travel" } }); await tick(); }
+  await setv("যেমন: 50000", "1000");
+  { const dateInputs = find(tree, (x) => x.host === "input" && x.props.type === "date");
+    assert.strictEqual(dateInputs.length, 2, "expected exactly start+end date inputs");
+    dateInputs[1].props.onChange({ target: { value: "2027-06-30" } }); await tick(); }
+  await click("পরিকল্পনা জমা দিন");
+  await new Promise((r) => setTimeout(r, 5600)); await tick();
+  has("অপেক্ষা করুন — সংযোগ ধীর মনে হচ্ছে, জমা চলছে…");
+  await new Promise((r) => setTimeout(r, 1000)); await tick(10);
+  has("টেস্ট — ধীর জমা"); ok("B5: a submit stuck over 5s shows the slow-connection hint instead of silently hanging, then completes");
+  win.FB.createPlan = origCreate;
+  testWallet = undefined; // Planning-এর ওয়ালেট এখানেই শেষ — পরের দৃশ্যগুলো আগের মতো ওয়ালেট ছাড়া
 
   // member with limited permissions: no purchase details for others
   await boot("u2");

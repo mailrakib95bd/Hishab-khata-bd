@@ -249,4 +249,175 @@ t("appendPlanAudit caps at 200 entries, dropping the oldest first (rolling log)"
   assert.strictEqual(log[199].details, "204");
 });
 
+console.log("audit log — section 3 & 16: capped at 200, nothing ever silently lost before the cap");
+t("appendPlanAudit caps at 200 entries, dropping the oldest first (rolling log)", () => {
+  let log = [];
+  for (let i = 0; i < 205; i++) log = C.appendPlanAudit(log, C.auditEntry("u1", "U", "x", String(i)));
+  assert.strictEqual(log.length, 200);
+  assert.strictEqual(log[0].details, "5"); // entries 0-4 rolled off
+  assert.strictEqual(log[199].details, "204");
+});
+
+/* ================= Planning fixes Batch A + B (2026-12-09) ================= */
+console.log("A1 — plan expense funds check (card 7)");
+t("an expense bigger than the collected funds is rejected, with the remaining amount in the error", () => {
+  const collected = C.plan({ targetAmount: 100000, contributions: [C.contribution({ claimedAmount: 100, date: "2026-12-01", status: "approved", receivedAmount: 100 })] });
+  const remaining = C.remainingAfterSpend(collected); // 100 collected, 0 spent
+  assert.strictEqual(remaining, 100);
+  const over = C.validateExpenseDraft({ title: "টেস্ট খরচ", amount: 110, date: "2026-12-02" }, remaining);
+  assert.strictEqual(over.ok, false);
+  assert.ok(over.errors.some((e) => e.includes("বাকি")), "error must name the remaining funds: " + over.errors.join("|"));
+  assert.strictEqual(C.validateExpenseDraft({ title: "টেস্ট খরচ", amount: 100, date: "2026-12-02" }, remaining).ok, true, "exactly the remaining amount is allowed");
+  assert.strictEqual(C.validateExpenseDraft({ title: "টেস্ট খরচ", amount: 10, date: "2026-12-02" }, 0).ok, false, "with 0 collected, no expense at all is allowed");
+});
+t("validateExpenseDraft without a remaining amount keeps its old behaviour (backward compatible)", () => {
+  assert.strictEqual(C.validateExpenseDraft({ title: "X", amount: 10, date: "2026-12-02" }).ok, true);
+});
+
+console.log("A2 + A6 — contribution live check: balance warning, zero block, wallet required");
+const fakeWallet = (balances) => ({
+  check(pay, amt) {
+    const balance = balances[pay] != null ? balances[pay] : 0;
+    const label = { "m:cash": "ক্যাশ", "m:bkash": "বিকাশ" }[pay] || pay;
+    return { ok: balance >= amt, payment: pay, label, balance, need: amt };
+  },
+});
+t("99,999৳ against Cash 1,154৳ warns live with the account name and both amounts", () => {
+  const r = C.validateContributionDraft({ claimedAmount: "99999", date: "2026-12-02", payAccount: "m:cash", wallet: fakeWallet({ "m:cash": 1154 }) });
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.some((e) => e.includes("ক্যাশ") && e.includes("১,১৫৪") && e.includes("৯৯,৯৯৯")), "live warning must name the account and both amounts: " + r.errors.join("|"));
+});
+t("0৳ is blocked live, and a sufficient balance passes", () => {
+  const w = fakeWallet({ "m:cash": 1154 });
+  assert.strictEqual(C.validateContributionDraft({ claimedAmount: "0", date: "2026-12-02", payAccount: "m:cash", wallet: w }).ok, false);
+  assert.strictEqual(C.validateContributionDraft({ claimedAmount: "০", date: "2026-12-02", payAccount: "m:cash", wallet: w }).ok, false);
+  assert.strictEqual(C.validateContributionDraft({ claimedAmount: "500", date: "2026-12-02", payAccount: "m:cash", wallet: w }).ok, true);
+});
+t("a contribution without a wallet/account is blocked — it could never be deducted (A6)", () => {
+  const noWallet = C.validateContributionDraft({ claimedAmount: "500", date: "2026-12-02", payAccount: null, wallet: null });
+  assert.strictEqual(noWallet.ok, false);
+  assert.ok(noWallet.errors.some((e) => e.includes("অ্যাকাউন্ট")), "must demand an account: " + noWallet.errors.join("|"));
+  const noChoice = C.validateContributionDraft({ claimedAmount: "500", date: "2026-12-02", payAccount: "", wallet: fakeWallet({ "m:cash": 1154 }) });
+  assert.strictEqual(noChoice.ok, false);
+  assert.ok(noChoice.errors.some((e) => e.includes("বেছে নিন")));
+});
+t("validateContributionDraft without a wallet argument keeps its old behaviour (backward compatible)", () => {
+  assert.strictEqual(C.validateContributionDraft({ claimedAmount: "500", date: "2026-12-02" }).ok, true);
+});
+
+console.log("A5 — partial verification remainder (card 11: Ihj 200 claimed, 30 received, 170 remaining)");
+t("contributionRemainder shows the missing remainder only for partial approvals", () => {
+  assert.strictEqual(C.contributionRemainder(C.contribution({ claimedAmount: 200, date: "2026-12-01", status: "partial", receivedAmount: 30 })), 170);
+  assert.strictEqual(C.contributionRemainder(C.contribution({ claimedAmount: 200, date: "2026-12-01", status: "approved", receivedAmount: 200 })), 0);
+  assert.strictEqual(C.contributionRemainder(C.contribution({ claimedAmount: 200, date: "2026-12-01", status: "pending" })), null);
+  assert.strictEqual(C.contributionRemainder(C.contribution({ claimedAmount: 200, date: "2026-12-01", status: "rejected" })), null);
+});
+t("memberContributionRows carries the per-member remainder (claimed − approved − pending)", () => {
+  const p = C.plan({ contributions: [
+    C.contribution({ memberUid: "u1", memberName: "A", claimedAmount: 200, date: "2026-12-01", status: "partial", receivedAmount: 30 }),
+    C.contribution({ memberUid: "u2", memberName: "B", claimedAmount: 100, date: "2026-12-01", status: "pending" }),
+  ] });
+  const rows = C.memberContributionRows(p);
+  assert.strictEqual(rows.find((r) => r.name === "A").remaining, 170);
+  assert.strictEqual(rows.find((r) => r.name === "B").remaining, 0);
+});
+
+console.log("B3 — progress below 1% must not display as 0% (card 11)");
+t("progressDisplay shows <১% for a tiny but real collection, ০% only for nothing", () => {
+  assert.strictEqual(C.progressDisplay(C.plan({ targetAmount: 69980, contributions: [C.contribution({ claimedAmount: 30, date: "2026-12-01", status: "approved", receivedAmount: 30 })] })), "<১%");
+  assert.strictEqual(C.progressDisplay(C.plan({ targetAmount: 1000 })), "০%");
+  assert.strictEqual(C.progressDisplay(C.plan({ targetAmount: 60000, contributions: [C.contribution({ claimedAmount: 23000, date: "2026-12-01", status: "approved", receivedAmount: 23000 })] })), "৩৮%");
+  assert.strictEqual(C.progressDisplay(C.plan({ targetAmount: 0 })), "০%");
+});
+t("progressPct itself is unchanged (integer, capped at 100) — only the display changes", () => {
+  assert.strictEqual(C.progressPct(C.plan({ targetAmount: 69980, contributions: [C.contribution({ claimedAmount: 30, date: "2026-12-01", status: "approved", receivedAmount: 30 })] })), 0);
+});
+
+console.log("B6 — distinct payment-method labels (card 10: নগদ cash vs নগদ Nagad)");
+t("PAYMENT_METHODS no longer has two 'নগদ' entries and no bank transfer; every label is distinct", () => {
+  assert.strictEqual(C.PAYMENT_METHODS[0], "ক্যাশ");
+  assert.ok(!C.PAYMENT_METHODS.includes("ব্যাংক ট্রান্সফার"), "bank transfer is not a Planning payment method any more");
+  const labels = C.PAYMENT_METHODS.map((m) => C.paymentMethodLabel(m));
+  assert.strictEqual(new Set(labels).size, labels.length, "labels must be unique: " + labels.join(", "));
+  assert.ok(labels.includes("ক্যাশ") && labels.includes("নগদ") && labels.includes("বিকাশ"));
+});
+t("paymentMethodLabel keeps old stored values readable (নগদ stored = cash)", () => {
+  assert.strictEqual(C.paymentMethodLabel("নগদ"), "ক্যাশ (নগদ)");
+  assert.strictEqual(C.paymentMethodLabel("নগদ (Nagad)"), "নগদ");
+  assert.strictEqual(C.paymentMethodLabel("বিকাশ"), "বিকাশ");
+  assert.strictEqual(C.paymentMethodLabel("ব্যাংক ট্রান্সফার"), "ব্যাংক ট্রান্সফার");
+  assert.strictEqual(C.paymentMethodLabel(""), "");
+});
+
+console.log("B8 — date fields: typing, paste and calendar picks (card 1)");
+t("parseDateInput accepts DD/MM/YYYY, DD-MM-YYYY and YYYY-MM-DD, Bengali digits included", () => {
+  assert.strictEqual(C.parseDateInput("30/06/2027"), "2027-06-30");
+  assert.strictEqual(C.parseDateInput("৩০/০৬/২০২৭"), "2027-06-30");
+  assert.strictEqual(C.parseDateInput("30-06-2027"), "2027-06-30");
+  assert.strictEqual(C.parseDateInput("2027-06-30"), "2027-06-30");
+  assert.strictEqual(C.parseDateInput("2028-02-29"), "2028-02-29", "leap day is valid");
+});
+t("parseDateInput rejects impossible dates and the corrupted 275760 year", () => {
+  assert.strictEqual(C.parseDateInput("31/02/2026"), null, "February has no 31st");
+  assert.strictEqual(C.parseDateInput("32/01/2026"), null);
+  assert.strictEqual(C.parseDateInput("15/13/2026"), null);
+  assert.strictEqual(C.parseDateInput("31/12/275760"), null, "the corrupted year from the live bug must never validate");
+  assert.strictEqual(C.parseDateInput("2026-02-29"), null, "2026 is not a leap year");
+  assert.strictEqual(C.parseDateInput(""), null);
+  assert.strictEqual(C.parseDateInput("30/06/27"), null, "two-digit years are not accepted");
+});
+t("formatDateInput renders YYYY-MM-DD as DD/MM/YYYY for the text field", () => {
+  assert.strictEqual(C.formatDateInput("2027-06-30"), "30/06/2027");
+  assert.strictEqual(C.formatDateInput(""), "");
+  assert.strictEqual(C.formatDateInput(null), "");
+});
+
+console.log("B10 — contribution mode and per-member target show a computed effect (card 15)");
+t("perMemberTotal multiplies the per-member target by the member count", () => {
+  assert.deepStrictEqual(C.perMemberTotal(1000, 14), { per: 1000, count: 14, total: 14000 });
+  assert.deepStrictEqual(C.perMemberTotal("১০০০", 14), { per: 1000, count: 14, total: 14000 });
+  assert.strictEqual(C.perMemberTotal("", 14), null);
+  assert.strictEqual(C.perMemberTotal(0, 14), null);
+  assert.strictEqual(C.perMemberTotal(1000, 0), null);
+});
+t("every contribution mode carries a hint explaining what changes", () => {
+  assert.strictEqual(C.CONTRIBUTION_MODES.length, 3);
+  C.CONTRIBUTION_MODES.forEach((m) => assert.ok(typeof m.hint === "string" && m.hint.length > 0, m.key + " needs a hint"));
+  assert.strictEqual(new Set(C.CONTRIBUTION_MODES.map((m) => m.hint)).size, 3, "hints must be distinct");
+});
+
+console.log("N1 — notification on approval: the contributor must be told their money landed");
+t("contributionApprovedNotification builds the record for an approved contribution", () => {
+  const p = C.plan({ id: "pl1", title: "টেস্ট — প্ল্যানিং চেক", targetAmount: 1000 });
+  const c = C.contribution({ id: "c1", memberUid: "u2", memberName: "আব্বু", claimedAmount: 60000, date: "2026-12-02", status: "approved", receivedAmount: 60000 });
+  const n = C.contributionApprovedNotification(p, c, "রাকিব");
+  assert.strictEqual(n.toUid, "u2");
+  assert.strictEqual(n.type, "contribution_approved");
+  assert.strictEqual(n.planId, "pl1");
+  assert.strictEqual(n.contributionId, "c1");
+  assert.strictEqual(n.amount, 60000);
+  assert.strictEqual(n.read, false);
+  assert.ok(n.body.includes("৬০,০০০"), "body must show the amount in Bengali numerals: " + n.body);
+  assert.ok(n.body.includes("টেস্ট — প্ল্যানিং চেক"), "body must name the plan");
+});
+t("a partial approval notifies the received amount, pending/rejected notify nobody", () => {
+  const p = C.plan({ id: "pl1", title: "ইহজ", targetAmount: 69980 });
+  const partial = C.contribution({ id: "c2", memberUid: "u2", claimedAmount: 200, date: "2026-12-02", status: "partial", receivedAmount: 30 });
+  const n = C.contributionApprovedNotification(p, partial, "রাকিব");
+  assert.strictEqual(n.amount, 30);
+  assert.ok(n.body.includes("৩০"), "partial notification is about the ৳30 actually received");
+  assert.strictEqual(C.contributionApprovedNotification(p, C.contribution({ memberUid: "u2", claimedAmount: 200, date: "2026-12-02", status: "pending" }), "রাকিব"), null);
+  assert.strictEqual(C.contributionApprovedNotification(p, C.contribution({ memberUid: "u2", claimedAmount: 200, date: "2026-12-02", status: "rejected" }), "রাকিব"), null);
+});
+
+console.log("B5 — submit feedback must not stick silently (card 2): covered by the slow-submit check in tests/ui-smoke.test.js");
+
+console.log("toBn — Bengali numeral formatting for messages");
+t("toBn formats with Bengali digits and comma grouping", () => {
+  assert.strictEqual(C.toBn(99999), "৯৯,৯৯৯");
+  assert.strictEqual(C.toBn(1154), "১,১৫৪");
+  assert.strictEqual(C.toBn(0), "০");
+  assert.strictEqual(C.toBn(1000000), "১০,০০,০০০");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? " — WITH FAILURES" : ""}`);
