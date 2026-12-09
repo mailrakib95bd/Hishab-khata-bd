@@ -853,26 +853,51 @@ window.FB = {
   addContribution(familyId, planId, draft, actorUid, actorName) {
     return this._mutatePlan(familyId, planId, (p) => {
       const c = window.FPCore.contribution(Object.assign({}, draft, { memberUid: actorUid, memberName: actorName }));
+      // B7: অডিট লগে মাধ্যম আর নোটও থাকে — শুধু টাকার অঙ্ক নয়
+      const method = window.FPCore.paymentMethodLabel(c.paymentMethod);
+      const details = `${actorName} ৳${c.claimedAmount} অবদান যোগ করেছেন${method ? ` · ${method}` : ""}${c.note ? ` · নোট: ${c.note}` : ""}`;
       return {
         contributions: [...(p.contributions || []), c],
-        auditLog: window.FPCore.appendPlanAudit(p.auditLog, window.FPCore.auditEntry(actorUid, actorName, "contribution_added", `${actorName} ৳${c.claimedAmount} অবদান যোগ করেছেন`)),
+        auditLog: window.FPCore.appendPlanAudit(p.auditLog, window.FPCore.auditEntry(actorUid, actorName, "contribution_added", details)),
       };
     });
   },
   // status: "approved" | "rejected" | "partial"; receivedAmount only matters for approved/partial
-  verifyContribution(familyId, planId, contributionId, status, receivedAmount, actorUid, actorName, rejectionReason) {
-    return this._mutatePlan(familyId, planId, (p) => {
+  async verifyContribution(familyId, planId, contributionId, status, receivedAmount, actorUid, actorName, rejectionReason) {
+    const next = await this._mutatePlan(familyId, planId, (p) => {
       const contributions = (p.contributions || []).map((c) => (c.id !== contributionId ? c : Object.assign({}, c, {
         status, receivedAmount: status === "rejected" ? null : window.FPCore.round2(receivedAmount != null ? receivedAmount : c.claimedAmount),
         verifiedBy: actorUid, verifiedByName: actorName, verifiedAt: Date.now(), rejectionReason: status === "rejected" ? (rejectionReason || "") : "",
       })));
       const c = contributions.find((x) => x.id === contributionId);
-      const label = status === "rejected" ? `${c.memberName}-এর ৳${c.claimedAmount} অবদান প্রত্যাখ্যান করেছেন`
-        : status === "partial" ? `${c.memberName}-এর ৳${c.claimedAmount} দাবির মধ্যে ৳${c.receivedAmount} গ্রহণ করেছেন`
-        : `${c.memberName}-এর ৳${c.claimedAmount} অবদান পেয়েছেন বলে নিশ্চিত করেছেন`;
+      // B7: অডিট লগে মাধ্যম আর নোটও থাকে
+      const method = window.FPCore.paymentMethodLabel(c.paymentMethod);
+      const extra = `${method ? ` · ${method}` : ""}${c.note ? ` · নোট: ${c.note}` : ""}`;
+      const label = status === "rejected" ? `${c.memberName}-এর ৳${c.claimedAmount} অবদান প্রত্যাখ্যান করেছেন${extra}`
+        : status === "partial" ? `${c.memberName}-এর ৳${c.claimedAmount} দাবির মধ্যে ৳${c.receivedAmount} গ্রহণ করেছেন${extra}`
+        : `${c.memberName}-এর ৳${c.claimedAmount} অবদান পেয়েছেন বলে নিশ্চিত করেছেন${extra}`;
       const withLog = Object.assign({}, p, { contributions, auditLog: window.FPCore.appendPlanAudit(p.auditLog, window.FPCore.auditEntry(actorUid, actorName, "contribution_verified", label)) });
       return window.FPCore.refreshAchievedStatus(withLog);
     });
+    // N1: অনুমোদন (বা আংশিক অনুমোদন) পেলে অবদানকারীকে জানানো হয় যে তার
+    // টাকা জমা হয়েছে — নোটিফিকেশন লেখা ব্যর্থ হলেও যাচাই ব্যর্থ হয় না।
+    // (ফিড UI পরে আসবে; এখানে শুধু families/{f}/notifications-এ রেকর্ড লেখা হয়।)
+    if (next && (status === "approved" || status === "partial")) {
+      const c = (next.contributions || []).find((x) => x.id === contributionId);
+      if (c && c.memberUid) {
+        try {
+          const n = window.FPCore.contributionApprovedNotification(next, c, actorName);
+          if (n) await this.notifyMember(familyId, n);
+        } catch (e) { /* notification must never break verification */ }
+      }
+    }
+    return next;
+  },
+  // N1 — পরিবারের সদস্যের জন্য নোটিফিকেশন রেকর্ড লেখা
+  async notifyMember(familyId, n) {
+    const ref = doc(collection(db, "families", familyId, "notifications"));
+    await setDoc(ref, Object.assign({}, n, { id: ref.id, createdAt: Date.now(), read: false }));
+    return ref.id;
   },
 
   // autoApprove: caller (family-bazar.js) already knows the actor's role —
@@ -885,7 +910,7 @@ window.FB = {
       }));
       return {
         expenses: [...(p.expenses || []), e],
-        auditLog: window.FPCore.appendPlanAudit(p.auditLog, window.FPCore.auditEntry(actorUid, actorName, "expense_added", `${actorName} "${e.title}"-এ ৳${e.amount} খরচ যোগ করেছেন${e.status === "pending" ? " (অনুমোদন অপেক্ষায়)" : ""}`)),
+        auditLog: window.FPCore.appendPlanAudit(p.auditLog, window.FPCore.auditEntry(actorUid, actorName, "expense_added", `${actorName} "${e.title}"-এ ৳${e.amount} খরচ যোগ করেছেন${e.status === "pending" ? " (অনুমোদন অপেক্ষায়)" : ""}${e.note ? ` · নোট: ${e.note}` : ""}`)),
       };
     });
   },
