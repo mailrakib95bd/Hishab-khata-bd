@@ -47,14 +47,8 @@ const ACCOUNT_COLORS = {
     rocket: "#5B3E96",
     card: "var(--hk-success-mid)",
 };
-const ACCOUNT_ICONS = {
-    cash: "💵",
-    bank: "🏦",
-    bkash: "🟣",
-    nagad: "🟠",
-    rocket: "🚀",
-    card: "💳",
-};
+// (ড্যাশবোর্ডের টাইলে আগে রঙিন বৃত্তের ইমোজি বসত — এখন MethodIcon-এ
+// আসল লোগো / SVG চিহ্ন বসে, তাই ওই তালিকা আর দরকার নেই।)
 // "অন্য মাধ্যম" (other) is NOT offered any more when creating a debt (the picker uses METHODS);
 // it stays in this list only so OLD records saved with method "other" still show their label.
 const DEBT_METHODS = [...METHODS, { key: "other", label: "অন্য মাধ্যম" }];
@@ -3281,7 +3275,7 @@ function Dashboard({ transactions, ledger, walletTotal, dynamicAccounts, userAcc
             React.createElement("span", null, "মোট Wallet"),
             React.createElement("b", { style: { fontFamily: "'JetBrains Mono', monospace", color: availableBalance < 0 ? "var(--hk-danger)" : "var(--hk-text)" } }, formatBalance(availableBalance))),
         topAccounts.length > 0 && (React.createElement("div", { style: styles.walletGrid }, topAccounts.map((a) => (React.createElement("div", { key: a.key, style: Object.assign(Object.assign({}, styles.walletTile), { borderColor: ACCOUNT_COLORS[a.key] || "var(--hk-border)" }) },
-            React.createElement("span", { style: styles.walletTileIcon }, a.acct && providerOf(a.acct) ? React.createElement(AccountLogo, { account: a.acct, size: 30 }) : (ACCOUNT_ICONS[a.key] || "💰")),
+            React.createElement("span", { style: styles.walletTileIcon }, a.acct && providerOf(a.acct) ? React.createElement(AccountLogo, { account: a.acct, size: 30 }) : React.createElement(MethodIcon, { methodKey: a.key, label: a.label, size: 30 })),
             React.createElement("div", null,
                 React.createElement("div", { style: styles.walletTileLabel }, a.label),
                 React.createElement("div", { style: Object.assign(Object.assign({}, styles.walletTileVal), { color: a.balance < 0 ? "var(--hk-danger)" : ACCOUNT_COLORS[a.key] || "var(--hk-text)" }) }, formatBalance(a.balance)))))))),
