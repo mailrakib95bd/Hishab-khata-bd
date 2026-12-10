@@ -18,6 +18,50 @@ function debtStatus(d) {
 }
 const STATUS_LABEL = { paid: "পরিশোধ সম্পন্ন", partial: "আংশিক পরিশোধ", pending: "বাকি আছে" };
 const STATUS_COLOR = { paid: "var(--hk-success)", partial: "var(--hk-gold)", pending: "var(--hk-danger)" };
+// করজে হাসানা / প্রাপ্য হকের নিজস্ব চিহ্ন — হাতের ইমোজির বদলে আঁকা SVG।
+// পাওনা (receivable): কয়েন-গাছ — বীজ-কয়েন থেকে গাছ গজিয়ে বড় কয়েন ফলেছে (দান করলে বাড়ে)।
+// দেনা (payable): ছোট হতে থাকা কয়েন — বড় থেকে ছোট (ঋণ নিলে কমে)।
+// রং: সবুজ (#0B6B3A) আর সোনালি (#C9A227/#F9D658)। viewBox 120x120।
+function QardIcon({ type, size }) {
+    const sz = size || 26;
+    const common = { width: sz, height: sz, viewBox: "0 0 120 120", style: { flexShrink: 0, display: "block" } };
+    if (type === "receivable") {
+        return (React.createElement("svg", common,
+            React.createElement("circle", { cx: 58, cy: 102, r: 12, fill: "#F9D658", stroke: "#C9A227", strokeWidth: 2 }),
+            React.createElement("path", { d: "M58 90 Q60 70 64 52", fill: "none", stroke: "#0B6B3A", strokeWidth: 3.5, strokeLinecap: "round" }),
+            React.createElement("polygon", { points: "60,74 50,64 44,68 54,76", fill: "#0B6B3A" }),
+            React.createElement("polygon", { points: "62,64 70,54 78,58 68,68", fill: "#0B6B3A" }),
+            React.createElement("circle", { cx: 66, cy: 34, r: 19, fill: "#F9D658", stroke: "#C9A227", strokeWidth: 2.5 }),
+            React.createElement("circle", { cx: 66, cy: 34, r: 14, fill: "none", stroke: "#C9A227", strokeWidth: 1 }),
+            React.createElement("text", { x: 66, y: 40, textAnchor: "middle", fontSize: 15, fontWeight: "bold", fill: "#0B6B3A" }, "৳"),
+            React.createElement("path", { d: "M100 32 V14", stroke: "#0B6B3A", strokeWidth: 3.5, strokeLinecap: "round" }),
+            React.createElement("polygon", { points: "100,8 94,18 106,18", fill: "#0B6B3A" })));
+    }
+    return (React.createElement("svg", common,
+        React.createElement("circle", { cx: 52, cy: 26, r: 19, fill: "#F9D658", stroke: "#C9A227", strokeWidth: 2.5 }),
+        React.createElement("circle", { cx: 52, cy: 26, r: 14, fill: "none", stroke: "#C9A227", strokeWidth: 1 }),
+        React.createElement("text", { x: 52, y: 32, textAnchor: "middle", fontSize: 15, fontWeight: "bold", fill: "#0B6B3A" }, "৳"),
+        React.createElement("circle", { cx: 46, cy: 62, r: 13, fill: "#F9D658", stroke: "#C9A227", strokeWidth: 2 }),
+        React.createElement("circle", { cx: 40, cy: 92, r: 9, fill: "#F9D658", stroke: "#C9A227", strokeWidth: 2 }),
+        React.createElement("path", { d: "M96 44 V76", stroke: "#0B6B3A", strokeWidth: 3.5, strokeLinecap: "round" }),
+        React.createElement("polygon", { points: "96,84 90,74 102,74", fill: "#0B6B3A" })));
+}
+// "m:cash" / "a:<id>" মান থেকে বেছে নেওয়া মাধ্যম/অ্যাকাউন্টের চিহ্ন + নাম
+// (ড্রপডাউনের নিচে দেখানোর জন্য — <select>-এর ভেতরে ছবি বসে না)।
+function selIcon(sel, userAccounts) {
+    if (!sel)
+        return null;
+    if (sel.indexOf("a:") === 0) {
+        const acc = (userAccounts || []).find((a) => a.id === sel.slice(2));
+        if (!acc)
+            return null;
+        return React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, React.createElement(AccountLogo, { account: acc, size: 20 }), acc.name);
+    }
+    const m = METHODS.find((x) => x.key === sel.slice(2));
+    if (!m)
+        return null;
+    return React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, React.createElement(MethodIcon, { methodKey: m.key, label: m.label, size: 20 }), m.label);
+}
 function DebtsView({ debts, onOpenDebt, onAddDebt }) {
     const [filter, setFilter] = useState("all");
     const filtered = useMemo(() => {
@@ -50,10 +94,10 @@ function DebtsView({ debts, onOpenDebt, onAddDebt }) {
     return (React.createElement("div", { style: styles.pageLedger },
         React.createElement("div", { style: styles.summaryCard },
             React.createElement("div", { style: styles.summaryRow },
-                React.createElement("span", null, "\u09AE\u09CB\u099F \u09AA\u09CD\u09B0\u09BE\u09AA\u09CD\u09AF \u09B9\u0995"),
+                React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, React.createElement(QardIcon, { type: "receivable", size: 18 }), "মোট প্রাপ্য হক"),
                 React.createElement("span", { style: { color: "var(--hk-success)", fontFamily: "'JetBrains Mono', monospace" } }, formatTaka(totals.receivable))),
             React.createElement("div", { style: styles.summaryRow },
-                React.createElement("span", null, "\u09AE\u09CB\u099F \u0995\u09B0\u099C\u09C7 \u09B9\u09BE\u09B8\u09BE\u09A8\u09BE"),
+                React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, React.createElement(QardIcon, { type: "payable", size: 18 }), "মোট করজে হাসানা"),
                 React.createElement("span", { style: { color: "var(--hk-danger)", fontFamily: "'JetBrains Mono', monospace" } }, formatTaka(totals.payable)))),
         React.createElement("div", { style: styles.rangeRow }, [
             { key: "all", label: "সব" },
@@ -65,7 +109,7 @@ function DebtsView({ debts, onOpenDebt, onAddDebt }) {
             const status = debtStatus(d);
             const dueInfo = debtDueInfo(d);
             return (React.createElement("button", { key: d.id, style: styles.debtRow, onClick: () => onOpenDebt(d) },
-                React.createElement("div", { style: styles.txIcon }, d.type === "receivable" ? "🤲" : "🤝"),
+                React.createElement("div", { style: styles.txIcon }, React.createElement(QardIcon, { type: d.type, size: 26 })),
                 React.createElement("div", { style: styles.txMid },
                     React.createElement("div", { style: styles.txCat },
                         d.person,
@@ -153,8 +197,8 @@ function DebtForm({ initial, onClose, onSave, onDelete, userAccounts, checkPrinc
     };
     return (React.createElement(ModalShell, { onClose: onClose, title: initial ? "দেনা-পাওনা সম্পাদনা" : "নতুন দেনা-পাওনা" },
         React.createElement("div", { style: styles.typeToggle },
-            React.createElement("button", { onClick: () => setType("receivable"), style: Object.assign(Object.assign({}, styles.typeToggleBtn), (type === "receivable" ? { background: "var(--hk-success-mid)", color: "var(--hk-text-on-dark)" } : {})) }, "\u09AA\u09CD\u09B0\u09BE\u09AA\u09CD\u09AF \u09B9\u0995"),
-            React.createElement("button", { onClick: () => setType("payable"), style: Object.assign(Object.assign({}, styles.typeToggleBtn), (type === "payable" ? { background: "var(--hk-danger-mid)", color: "var(--hk-text-on-dark)" } : {})) }, "\u0995\u09B0\u099C\u09C7 \u09B9\u09BE\u09B8\u09BE\u09A8\u09BE")),
+            React.createElement("button", { onClick: () => setType("receivable"), style: Object.assign(Object.assign({}, styles.typeToggleBtn, { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }), (type === "receivable" ? { background: "var(--hk-success-mid)", color: "var(--hk-text-on-dark)" } : {})) }, React.createElement(QardIcon, { type: "receivable", size: 20 }), "প্রাপ্য হক"),
+            React.createElement("button", { onClick: () => setType("payable"), style: Object.assign(Object.assign({}, styles.typeToggleBtn, { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }), (type === "payable" ? { background: "var(--hk-danger-mid)", color: "var(--hk-text-on-dark)" } : {})) }, React.createElement(QardIcon, { type: "payable", size: 20 }), "করজে হাসানা")),
         React.createElement("div", { style: styles.formLabel }, "\u09A8\u09BE\u09AE"),
         React.createElement("input", { style: styles.textInput, type: "text", placeholder: "\u09AF\u09C7\u09AE\u09A8: \u09B0\u09B9\u09BF\u09AE \u09AD\u09BE\u0987", value: person, onChange: (e) => setPerson(e.target.value) }),
         React.createElement("div", { style: Object.assign({}, styles.amountWrap, { padding: "4px 14px", marginBottom: 10 }) },
@@ -167,11 +211,11 @@ function DebtForm({ initial, onClose, onSave, onDelete, userAccounts, checkPrinc
         React.createElement("div", { style: styles.formLabel }, "\u09AB\u09C7\u09B0\u09A4 \u09A6\u09C7\u0993\u09AF\u09BC\u09BE\u09B0 \u09B8\u09AE\u09CD\u09AD\u09BE\u09AC\u09CD\u09AF \u09A4\u09BE\u09B0\u09BF\u0996 (\u0990\u099A\u09CD\u099B\u09BF\u0995)"),
         React.createElement("input", { style: Object.assign({}, styles.textInput, { padding: "6px 12px", marginBottom: 10 }), type: "date", value: dueDate, onChange: (e) => setDueDate(e.target.value) }),
         React.createElement("div", { style: styles.formLabel }, type === "payable" ? "কোন মাধ্যম/অ্যাকাউন্টে টাকা পেলাম" : "কোন মাধ্যম/অ্যাকাউন্ট থেকে টাকা দিলাম"),
-        React.createElement("div", { style: styles.methodRow }, (initial && initial.method === "other" ? DEBT_METHODS : METHODS).map((m) => React.createElement("button", { key: m.key, onClick: () => { setChip(m.key); setSubAcc(""); }, style: Object.assign(Object.assign({}, styles.methodChip), (chip === m.key ? styles.methodChipActive : {})) }, m.label)),
-            standaloneList.map((a) => React.createElement("button", { key: "a:" + a.id, onClick: () => { setChip("a:" + a.id); setSubAcc(""); }, style: Object.assign(Object.assign({}, styles.methodChip), (chip === "a:" + a.id ? styles.methodChipActive : {})) }, a.name))),
+        React.createElement("div", { style: styles.methodRow }, (initial && initial.method === "other" ? DEBT_METHODS : METHODS).map((m) => React.createElement("button", { key: m.key, onClick: () => { setChip(m.key); setSubAcc(""); }, style: Object.assign(Object.assign({}, styles.methodChip), (chip === m.key ? styles.methodChipActive : {})) }, React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(MethodIcon, { methodKey: m.key, label: m.label, size: 18 }), m.label))),
+            standaloneList.map((a) => React.createElement("button", { key: "a:" + a.id, onClick: () => { setChip("a:" + a.id); setSubAcc(""); }, style: Object.assign(Object.assign({}, styles.methodChip), (chip === "a:" + a.id ? styles.methodChipActive : {})) }, React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(AccountLogo, { account: a, size: 18 }), a.name)))),
         subList.length > 0 && React.createElement("div", null,
             React.createElement("div", { style: styles.formLabel }, "নির্দিষ্ট অ্যাকাউন্ট (ঐচ্ছিক)"),
-            React.createElement("div", { style: styles.methodRow }, subList.map((a) => React.createElement("button", { key: a.id, onClick: () => setSubAcc(subAcc === a.id ? "" : a.id), style: Object.assign(Object.assign({}, styles.methodChip), (subAcc === a.id ? styles.methodChipActive : {})) }, a.name)))),
+            React.createElement("div", { style: styles.methodRow }, subList.map((a) => React.createElement("button", { key: a.id, onClick: () => setSubAcc(subAcc === a.id ? "" : a.id), style: Object.assign(Object.assign({}, styles.methodChip), (subAcc === a.id ? styles.methodChipActive : {})) }, React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(AccountLogo, { account: a, size: 18 }), a.name))))),
         React.createElement("div", { style: styles.formLabel }, "\u09A8\u09CB\u099F / \u0995\u09BE\u09B0\u09A3 (\u0990\u099A\u09CD\u099B\u09BF\u0995)"),
         React.createElement("input", { style: styles.textInput, type: "text", placeholder: "\u09AF\u09C7\u09AE\u09A8: \u0995\u09B0\u099C\u09C7 \u09B9\u09BE\u09B8\u09BE\u09A8\u09BE", value: note, onChange: (e) => setNote(e.target.value) }),
         err ? React.createElement("div", { style: styles.formErr }, err) : null,
@@ -322,7 +366,7 @@ function DebtDetail({ debt, onClose, onUpdate, onDelete, onAddRepayment, onUpdat
     return (React.createElement(ModalShell, { onClose: onClose, title: debt.person },
         React.createElement("div", { style: styles.debtDetailHeader },
             React.createElement("span", { style: { color: STATUS_COLOR[status], fontWeight: 700 } }, STATUS_LABEL[status]),
-            React.createElement("span", { style: { color: "var(--hk-label)" } }, debt.type === "receivable" ? "প্রাপ্য হক" : "করজে হাসানা")),
+            React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, color: "var(--hk-label)" } }, React.createElement(QardIcon, { type: debt.type, size: 18 }), debt.type === "receivable" ? "প্রাপ্য হক" : "করজে হাসানা")),
         (() => {
             const dueInfo = debtDueInfo(debt);
             return dueInfo && (dueInfo.key === "overdue" || dueInfo.key === "today" || dueInfo.key === "soon") ? (React.createElement("div", { style: Object.assign(Object.assign({}, styles.dueBadge), { color: dueInfo.color, borderColor: dueInfo.color, marginBottom: 10 }) }, dueInfo.label)) : null;
@@ -390,6 +434,7 @@ function DebtDetail({ debt, onClose, onUpdate, onDelete, onAddRepayment, onUpdat
             React.createElement("select", { style: styles.textInput, value: repayMethod, onChange: (e) => setRepayMethod(e.target.value) },
                 React.createElement("optgroup", { label: "\u09AE\u09BE\u09A7\u09CD\u09AF\u09AE" }, METHODS.map((m) => React.createElement("option", { key: `m:${m.key}`, value: `m:${m.key}` }, m.label))),
                 (userAccounts || []).filter((a) => a.active !== false).length > 0 && React.createElement("optgroup", { label: "\u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F" }, (userAccounts || []).filter((a) => a.active !== false).map((a) => React.createElement("option", { key: `a:${a.id}`, value: `a:${a.id}` }, a.name)))),
+            selIcon(repayMethod, userAccounts) && (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, marginTop: 6, marginBottom: 10, fontSize: 12.5, color: "var(--hk-text-muted)" } }, "বেছে নেওয়া হয়েছে: ", selIcon(repayMethod, userAccounts))),
             repayErr ? React.createElement("div", { style: styles.formErr }, repayErr) : null,
             React.createElement("div", { style: styles.formActions },
                 React.createElement("button", { style: styles.deleteBtn, onClick: cancelRepayForm }, "\u09AC\u09BE\u09A4\u09BF\u09B2"),
@@ -500,13 +545,15 @@ function TransferForm({ initial, onClose, onSave, onDelete, onCheckBalance, onCh
                 React.createElement("div", { style: styles.formLabel }, "\u09A5\u09C7\u0995\u09C7"),
                 React.createElement("select", { style: styles.methodSelect, value: fromSel, onChange: (e) => setFromSel(e.target.value) },
                     React.createElement("optgroup", { label: "\u09AE\u09BE\u09A7\u09CD\u09AF\u09AE" }, METHODS.map((m) => (React.createElement("option", { key: `m:${m.key}`, value: `m:${m.key}` }, m.label)))),
-                    activeAccounts.length > 0 && React.createElement("optgroup", { label: "\u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F" }, activeAccounts.map((a) => (React.createElement("option", { key: `a:${a.id}`, value: `a:${a.id}` }, a.name)))))),
+                    activeAccounts.length > 0 && React.createElement("optgroup", { label: "\u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F" }, activeAccounts.map((a) => (React.createElement("option", { key: `a:${a.id}`, value: `a:${a.id}` }, a.name))))),
+                selIcon(fromSel, userAccounts) && (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12.5, color: "var(--hk-text-muted)" } }, selIcon(fromSel, userAccounts)))),
             React.createElement("div", { style: styles.transferArrow }, "\u2192"),
             React.createElement("div", { style: { flex: 1 } },
                 React.createElement("div", { style: styles.formLabel }, "\u098F"),
                 React.createElement("select", { style: styles.methodSelect, value: toSel, onChange: (e) => setToSel(e.target.value) },
                     React.createElement("optgroup", { label: "\u09AE\u09BE\u09A7\u09CD\u09AF\u09AE" }, METHODS.map((m) => (React.createElement("option", { key: `m:${m.key}`, value: `m:${m.key}` }, m.label)))),
-                    activeAccounts.length > 0 && React.createElement("optgroup", { label: "\u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F" }, activeAccounts.map((a) => (React.createElement("option", { key: `a:${a.id}`, value: `a:${a.id}` }, a.name))))))),
+                    activeAccounts.length > 0 && React.createElement("optgroup", { label: "\u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F" }, activeAccounts.map((a) => (React.createElement("option", { key: `a:${a.id}`, value: `a:${a.id}` }, a.name))))),
+                selIcon(toSel, userAccounts) && (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12.5, color: "var(--hk-text-muted)" } }, selIcon(toSel, userAccounts))))),
         React.createElement("div", { style: styles.amountWrap },
             React.createElement("span", { style: styles.amountSign }, "\u09F3"),
             React.createElement("input", { style: styles.amountInput, type: "number", inputMode: "decimal", placeholder: "\u09E6", value: amount, onChange: (e) => setAmount(e.target.value) })),
@@ -535,13 +582,23 @@ function TransferHistoryModal({ transfers, onClose, onDelete, onEdit, userAccoun
         }
         return methodLabel(tr[`${prefix}Method`]);
     };
+    // ইতিহাসের সারিতে নামের পাশে মাধ্যম/অ্যাকাউন্টের চিহ্ন
+    const sideIcon = (tr, prefix) => {
+        const accId = tr[`${prefix}AccountId`];
+        if (accId) {
+            const acc = (userAccounts || []).find((a) => a.id === accId);
+            return acc ? React.createElement(AccountLogo, { account: acc, size: 16 }) : null;
+        }
+        const m = tr[`${prefix}Method`];
+        return m ? React.createElement(MethodIcon, { methodKey: m, size: 16 }) : null;
+    };
     return (React.createElement(ModalShell, { onClose: onClose, title: "\u09B8\u09CD\u09A5\u09BE\u09A8\u09BE\u09A8\u09CD\u09A4\u09B0\u09C7\u09B0 \u0987\u09A4\u09BF\u09B9\u09BE\u09B8" }, sorted.length === 0 ? (React.createElement(EmptyState, { text: "\u098F\u0996\u09A8\u09CB \u0995\u09CB\u09A8\u09CB \u099F\u09BE\u0995\u09BE \u09B8\u09CD\u09A5\u09BE\u09A8\u09BE\u09A8\u09CD\u09A4\u09B0 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09A8\u09BF\u0964" })) : (React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, sorted.map((tr) => (React.createElement("div", { key: tr.id, style: styles.transferHistoryRow },
         React.createElement("div", { style: styles.transferMid },
-            React.createElement("div", { style: styles.txCat },
+            React.createElement("div", { style: Object.assign({}, styles.txCat, { display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }) },
+                sideIcon(tr, "from"),
                 sideLabel(tr, "from"),
-                " ",
-                React.createElement("span", { style: { color: "var(--hk-label)" } }, "\u2192"),
-                " ",
+                React.createElement("span", { style: { color: "var(--hk-label)" } }, "→"),
+                sideIcon(tr, "to"),
                 sideLabel(tr, "to")),
             React.createElement("div", { style: styles.txMeta },
                 formatDateBn(tr.date).full,

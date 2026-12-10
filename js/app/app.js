@@ -437,15 +437,9 @@ function makeFamilyWallet(d) {
         const row = (d.accounts || []).find((a) => a.key === m.key);
         return { value: "m:" + m.key, label: m.label, balance: row ? row.balance : 0 };
     }).concat((d.dynamicBalances || []).filter((a) => a.active !== false).map((a) => ({ value: "a:" + a.id, label: a.name, balance: a.balance })));
-    // Planning-এ ব্যাংক অ্যাকাউন্ট থাকে না (N2, 2026-12-09): সাধারণ
-    // "ব্যাংক" মাধ্যম আর type "bank"-এর সব নামযুক্ত অ্যাকাউন্ট (DBBL সহ)
-    // বাদ — বাকি মাধ্যম/অ্যাকাউন্ট একই থাকে। বাজারের options বদলায়নি।
-    const bankAccountIds = new Set((d.userAccounts || []).filter((a) => a.type === "bank").map((a) => a.id));
-    const planningOptions = options.filter((o) => o.value !== "m:bank" && !bankAccountIds.has(o.value.slice(2)));
     return {
         total: computeWalletTotal(d.accounts, d.dynamicBalances),
         options,
-        planningOptions,
         // payment: "m:cash" | "a:<id>", amount: টাকা, purchaseId: সম্পাদনার ক্ষেত্রে ক্রয়ের id
         check(payment, amount, purchaseId) {
             const pay = payment || "m:cash";
@@ -3322,7 +3316,7 @@ function TxRow({ tx, onClick, showMethod, showDate, hideSymbol }) {
     if (tx.isDebtEntry) {
         const inflow = tx.type === "income";
         return (React.createElement("button", { style: styles.txRow, onClick: onClick },
-            React.createElement("div", { style: styles.txIcon }, tx.debtType === "receivable" ? "🤲" : "🤝"),
+            React.createElement("div", { style: styles.txIcon }, React.createElement(QardIcon, { type: tx.debtType, size: 26 })),
             React.createElement("div", { style: styles.txMid },
                 React.createElement("div", { style: styles.txCat }, debtEntryTitle(tx), " · ", tx.person),
                 tx.note ? React.createElement("div", { style: styles.txNote }, tx.note) : null,
@@ -3343,7 +3337,7 @@ function TxRow({ tx, onClick, showMethod, showDate, hideSymbol }) {
             React.createElement("div", { style: styles.txMeta },
                 showDate ? formatDateBn(tx.date).full : null,
                 showDate && showMethod ? " · " : null,
-                showMethod ? methodLabel(tx.method) : null)),
+                showMethod && tx.method ? React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 3, verticalAlign: "-2px" } }, React.createElement(MethodIcon, { methodKey: tx.method, label: methodLabel(tx.method), size: 13 }), methodLabel(tx.method)) : null)),
         React.createElement("div", { style: Object.assign(Object.assign({}, styles.txAmount), { color: isIncome ? "var(--hk-success)" : "var(--hk-danger)" }) }, formatTaka(isIncome ? tx.amount : -tx.amount, { sign: true, symbol: !hideSymbol }))));
 }
 /* ---------------- lightweight SVG charts (no external chart library) ---------------- */
@@ -3730,6 +3724,43 @@ function AccountLogo({ account, size }) {
     const len = p.abbr.length;
     return React.createElement("span", { title: p.label, style: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: sz, height: sz, borderRadius: "50%", background: p.color, color: "#fff", fontWeight: 700, fontSize: Math.round(sz * (len <= 2 ? 0.42 : len <= 4 ? 0.28 : 0.2)), letterSpacing: 0, flexShrink: 0, overflow: "hidden", fontFamily: "'Hind Siliguri', sans-serif" } }, p.abbr);
 }
+// মাধ্যমের চিহ্ন (আয়-ব্যয়/দেনার চিপ, টাইমলাইন, ছাঁকনি) — আসল লোগো যেখানে
+// আছে সেখানে ছবি, নইলে পরিষ্কার SVG চিহ্ন। ড্যাশবোর্ডের "আমার টাকা" টাইল
+// এখানে নয় — সেটা আগের মতোই থাকবে।
+const METHOD_LOGO_FILES = { bkash: "bkash", nagad: "nagad", rocket: "rocket" };
+const METHOD_SVG_MARKS = {
+    cash: (React.createElement(React.Fragment, null,
+        React.createElement("rect", { x: 2, y: 6, width: 20, height: 12, rx: 2 }),
+        React.createElement("circle", { cx: 12, cy: 12, r: 3.2 }),
+        React.createElement("path", { d: "M5.5 9.5h.01M18.5 14.5h.01" }))),
+    bank: (React.createElement(React.Fragment, null,
+        React.createElement("path", { d: "M3 9.5 12 4l9 5.5" }),
+        React.createElement("path", { d: "M5 10v8M9.5 10v8M14.5 10v8M19 10v8" }),
+        React.createElement("path", { d: "M3.5 21h17" }))),
+    card: (React.createElement(React.Fragment, null,
+        React.createElement("rect", { x: 2, y: 5, width: 20, height: 14, rx: 2 }),
+        React.createElement("path", { d: "M2 10h20" }))),
+};
+function MethodLogoImg({ src, alt, size }) {
+    const sz = size || 20;
+    return (React.createElement("span", { title: alt, style: { display: "inline-flex", alignItems: "center", justifyContent: "center", height: sz, background: "#fff", border: "1px solid rgba(0,0,0,0.08)", borderRadius: 6, padding: "2px 4px", boxSizing: "border-box", flexShrink: 0, overflow: "hidden" } }, React.createElement("img", { src: src, alt: alt, style: { maxWidth: 52, maxHeight: "100%", objectFit: "contain", display: "block" } })));
+}
+function MethodIcon({ methodKey, account, label, size }) {
+    const sz = size || 20;
+    if (account) {
+        const p = providerOf(account);
+        if (p && p.logo)
+            return React.createElement(MethodLogoImg, { src: p.logo, alt: p.label, size: sz });
+        return React.createElement(AccountLogo, { account: account, size: sz });
+    }
+    const logoKey = METHOD_LOGO_FILES[methodKey];
+    if (logoKey)
+        return React.createElement(MethodLogoImg, { src: "assets/logos/" + logoKey + ".png", alt: label || methodKey, size: sz });
+    const mark = METHOD_SVG_MARKS[methodKey];
+    if (mark)
+        return React.createElement("svg", { width: sz, height: sz, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", style: { flexShrink: 0, display: "block" } }, mark);
+    return null;
+}
 function AccountForm({ initial, onClose, onSave }) {
     const [name, setName] = useState((initial === null || initial === void 0 ? void 0 : initial.name) || "");
     const [type, setType] = useState((initial === null || initial === void 0 ? void 0 : initial.type) || "bank");
@@ -3945,8 +3976,8 @@ function TransactionForm({ initial, presetType, onClose, onSave, onDelete, onChe
         React.createElement("div", { style: styles.formLabel }, "\u09A4\u09BE\u09B0\u09BF\u0996"),
         React.createElement("input", { style: styles.textInput, type: "date", value: date, max: todayStr(), onChange: (e) => setDate(e.target.value) }),
         React.createElement("div", { style: styles.formLabel }, "\u09AE\u09BE\u09A7\u09CD\u09AF\u09AE"),
-        React.createElement("div", { style: styles.methodRow }, methodChoices.map((m) => (React.createElement("button", { key: m.key, onClick: () => { setMethod(m.key); if (accountId && (standaloneSel || !accountsForMethod(userAccounts, m.key).some((a) => a.id === accountId))) setAccountId(""); }, style: Object.assign(Object.assign({}, styles.methodChip), (method === m.key && !standaloneSel ? styles.methodChipActive : {})) }, m.label))),
-            standaloneList.map((a) => (React.createElement("button", { key: "acc:" + a.id, onClick: () => { setMethod("cash"); setAccountId(a.id); }, style: Object.assign(Object.assign({}, styles.methodChip), (accountId === a.id ? styles.methodChipActive : {})) }, a.name)))),
+        React.createElement("div", { style: styles.methodRow }, methodChoices.map((m) => (React.createElement("button", { key: m.key, onClick: () => { setMethod(m.key); if (accountId && (standaloneSel || !accountsForMethod(userAccounts, m.key).some((a) => a.id === accountId))) setAccountId(""); }, style: Object.assign(Object.assign({}, styles.methodChip), (method === m.key && !standaloneSel ? styles.methodChipActive : {})) }, React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(MethodIcon, { methodKey: m.key, label: m.label, size: 18 }), m.label)))),
+            standaloneList.map((a) => (React.createElement("button", { key: "acc:" + a.id, onClick: () => { setMethod("cash"); setAccountId(a.id); }, style: Object.assign(Object.assign({}, styles.methodChip), (accountId === a.id ? styles.methodChipActive : {})) }, React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(AccountLogo, { account: a, size: 18 }), a.name))))),
         methodAccounts.length > 0 && (React.createElement("div", null,
             React.createElement("div", { style: styles.formLabel }, "\u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F (\u0990\u099A\u09CD\u099B\u09BF\u0995)"),
             React.createElement("select", { style: styles.textInput, value: accountId, onChange: (e) => setAccountId(e.target.value) },
