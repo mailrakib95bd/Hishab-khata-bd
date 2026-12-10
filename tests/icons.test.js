@@ -133,11 +133,20 @@ check(find(dbblAcc, (n) => n.host === "img" && n.props.src === "assets/logos/dbb
 const unknownAcc = expand(MethodIcon({ account: { name: "অজানা অ্যাকাউন্ট" }, size: 20 }));
 check(hasText(unknownAcc, "💰"), "unknown account must fall back to the 💰 mark");
 
+/* ---------------- dashboard tiles: real logos, not coloured circles ---------------- */
+const bkashTile = expand(MethodIcon({ methodKey: "bkash", label: "বিকাশ", size: 30 }));
+check(find(bkashTile, (n) => n.host === "img" && n.props.src === "assets/logos/bkash.png").length === 1, "dashboard bkash tile must show the real bkash logo");
+const tileWrap = find(bkashTile, (n) => n.host === "span" && n.props.style && n.props.style.height === 30);
+check(tileWrap.length === 1, "dashboard logo chip must be 30 tall like the named-account tiles");
+const cashTile = expand(MethodIcon({ methodKey: "cash", label: "ক্যাশ", size: 30 }));
+check(cashTile.host === "svg" && cashTile.props.width === 30, "dashboard cash tile must show the banknote mark at 30");
+
 /* ---------------- static checks: no hand emoji left in debt UI ---------------- */
 check(!debtsSrc.includes("🤲") && !debtsSrc.includes("🤝"), "debts.js must not contain 🤲/🤝 anymore");
 check(appSrc.includes('React.createElement(QardIcon, { type: tx.debtType'), "TxRow debt entries must use QardIcon");
 check(!appSrc.includes('tx.debtType === "receivable" ? "🤲"'), "TxRow must not use 🤲 for debt entries");
-check(appSrc.includes("a.acct && providerOf(a.acct) ? React.createElement(AccountLogo"), "dashboard wallet tiles must be untouched");
+check(appSrc.includes('React.createElement(MethodIcon, { methodKey: a.key, label: a.label, size: 30 })'), "dashboard generic tiles must use MethodIcon");
+check(!appSrc.includes("ACCOUNT_ICONS"), "ACCOUNT_ICONS (coloured-circle emoji) must be gone");
 const searchSrc = fs.readFileSync(path.join(__dirname, "..", "js", "app", "reports-search.js"), "utf8");
 check(searchSrc.includes("React.createElement(MethodIcon, { methodKey: m.key"), "search quick-filter chips must use MethodIcon");
 const swSrc = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8");
