@@ -214,6 +214,17 @@ const ICON_PATHS = {
         React.createElement("path", { d: "M12 3v12" }),
         React.createElement("path", { d: "M7 8l5-5 5 5" }),
         React.createElement("path", { d: "M5 21h14" }))),
+    check: (React.createElement("path", { d: "M20 6L9 17l-5-5" })),
+    warn: (React.createElement(React.Fragment, null,
+        React.createElement("path", { d: "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" }),
+        React.createElement("path", { d: "M12 9v4M12 17h.01" }))),
+    clock: (React.createElement(React.Fragment, null,
+        React.createElement("circle", { cx: "12", cy: "12", r: "9" }),
+        React.createElement("path", { d: "M12 7v5l3 2" }))),
+    cloud: (React.createElement("path", { d: "M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" })),
+    cloudOff: (React.createElement(React.Fragment, null,
+        React.createElement("path", { d: "M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3" }),
+        React.createElement("path", { d: "M1 1l22 22" }))),
 };
 function Icon({ name, size = 20, color = "currentColor", strokeWidth = 1.8, style }) {
     const content = ICON_PATHS[name];
@@ -431,9 +442,15 @@ function makeFamilyWallet(d) {
         const row = (d.accounts || []).find((a) => a.key === m.key);
         return { value: "m:" + m.key, label: m.label, balance: row ? row.balance : 0 };
     }).concat((d.dynamicBalances || []).filter((a) => a.active !== false).map((a) => ({ value: "a:" + a.id, label: a.name, balance: a.balance })));
+    // Planning-এ ব্যাংক অ্যাকাউন্ট থাকে না (N2, 2026-12-09): সাধারণ
+    // "ব্যাংক" মাধ্যম আর type "bank"-এর সব নামযুক্ত অ্যাকাউন্ট (DBBL সহ)
+    // বাদ — বাকি মাধ্যম/অ্যাকাউন্ট একই থাকে। বাজারের options বদলায়নি।
+    const bankAccountIds = new Set((d.userAccounts || []).filter((a) => a.type === "bank").map((a) => a.id));
+    const planningOptions = options.filter((o) => o.value !== "m:bank" && !bankAccountIds.has(o.value.slice(2)));
     return {
         total: computeWalletTotal(d.accounts, d.dynamicBalances),
         options,
+        planningOptions,
         // payment: "m:cash" | "a:<id>", amount: টাকা, purchaseId: সম্পাদনার ক্ষেত্রে ক্রয়ের id
         check(payment, amount, purchaseId) {
             const pay = payment || "m:cash";
@@ -3297,7 +3314,7 @@ function TxRow({ tx, onClick, showMethod, showDate, hideSymbol }) {
     const cats = useCategories();
     if (tx.isTransferEntry) {
         return (React.createElement("button", { style: styles.txRow, onClick: onClick },
-            React.createElement("div", { style: styles.txIcon }, "🔁"),
+            React.createElement("div", { style: styles.txIcon }, React.createElement(Icon, { name: "transfer", size: 20 })),
             React.createElement("div", { style: styles.txMid },
                 React.createElement("div", { style: styles.txCat }, tx.fromLabel, " → ", tx.toLabel),
                 tx.note ? React.createElement("div", { style: styles.txNote }, tx.note) : null,
@@ -3715,8 +3732,12 @@ function AccountLogo({ account, size }) {
         return React.createElement("span", { style: { fontSize: Math.round(sz * 0.6), lineHeight: 1 } }, "💰");
     if (p.logo)
         return React.createElement("span", { title: p.label, style: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: Math.round(sz * 1.75), height: sz, background: "#fff", border: "1px solid rgba(0,0,0,0.08)", borderRadius: 8, padding: 3, boxSizing: "border-box", flexShrink: 0, overflow: "hidden" } }, React.createElement("img", { src: p.logo, alt: p.label, style: { maxWidth: "100%", maxHeight: "100%", objectFit: "contain", display: "block" } }));
+    // মাস্টারকার্ডের আসল চিহ্ন দুটো গোল — লাল ও হলুদ বৃত্ত।
+    if (p.key === "master")
+        return React.createElement("span", { title: p.label, style: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: Math.round(sz * 1.4), height: sz, flexShrink: 0 } }, React.createElement("svg", { width: Math.round(sz * 1.4), height: sz, viewBox: "0 0 34 24" }, React.createElement("circle", { cx: "12", cy: "12", r: "10", fill: "#EB001B" }), React.createElement("circle", { cx: "22", cy: "12", r: "10", fill: "#F79E1B" })));
+    // লোগো-ফাইল নেই এমন প্রতিষ্ঠান: রঙিন বৃত্ত নয়, ব্র্যান্ডের রঙে নামের অক্ষর (ভিসার ক্ষেত্রে এটাই আসল লোগো)।
     const len = p.abbr.length;
-    return React.createElement("span", { title: p.label, style: { display: "inline-flex", alignItems: "center", justifyContent: "center", width: sz, height: sz, borderRadius: "50%", background: p.color, color: "#fff", fontWeight: 700, fontSize: Math.round(sz * (len <= 2 ? 0.42 : len <= 4 ? 0.28 : 0.2)), letterSpacing: 0, flexShrink: 0, overflow: "hidden", fontFamily: "'Hind Siliguri', sans-serif" } }, p.abbr);
+    return React.createElement("span", { title: p.label, style: { display: "inline-flex", alignItems: "center", justifyContent: "center", height: sz, color: p.color, fontWeight: 700, fontSize: Math.round(sz * (len <= 2 ? 0.42 : len <= 4 ? 0.3 : 0.22)), letterSpacing: 0, flexShrink: 0, fontFamily: "'Hind Siliguri', sans-serif" } }, p.abbr);
 }
 // মাধ্যমের চিহ্ন (আয়-ব্যয়/দেনার চিপ, টাইমলাইন, ছাঁকনি) — আসল লোগো যেখানে
 // আছে সেখানে ছবি, নইলে পরিষ্কার SVG চিহ্ন। ড্যাশবোর্ডের "আমার টাকা" টাইল
@@ -3910,6 +3931,7 @@ function TransactionForm({ initial, presetType, onClose, onSave, onDelete, onChe
     const standaloneList = standaloneAccounts(userAccounts, initial && initial.accountId);
     const standaloneSel = standaloneList.some((a) => a.id === accountId);
     const methodAccounts = standaloneSel ? [] : accountsForMethod(userAccounts, method).concat(initial && initial.accountId && !accountsForMethod(userAccounts, method).some((a) => a.id === initial.accountId) ? (userAccounts || []).filter((a) => a.id === initial.accountId) : []);
+    const selectedAcc = accountId ? (methodAccounts || []).find((a) => a.id === accountId) || null : null;
     const [err, setErr] = useState("");
     // archived categories stay out of the picker for *new* selections, but
     // if the transaction being edited already used one, it stays visible
@@ -3976,7 +3998,8 @@ function TransactionForm({ initial, presetType, onClose, onSave, onDelete, onChe
             React.createElement("div", { style: styles.formLabel }, "\u09A8\u09BF\u09B0\u09CD\u09A6\u09BF\u09B7\u09CD\u099F \u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F (\u0990\u099A\u09CD\u099B\u09BF\u0995)"),
             React.createElement("select", { style: styles.textInput, value: accountId, onChange: (e) => setAccountId(e.target.value) },
                 React.createElement("option", { value: "" }, "\u2014 \u09A8\u09BF\u09B0\u09CD\u09AC\u09BE\u099A\u09A8 \u0995\u09B0\u09C1\u09A8 \u2014"),
-                methodAccounts.map((a) => React.createElement("option", { key: a.id, value: a.id }, a.name))))),
+                methodAccounts.map((a) => React.createElement("option", { key: a.id, value: a.id }, a.name)))),
+            selectedAcc && (React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 13, color: "var(--hk-text-muted)" } }, "বেছে নেওয়া হয়েছে: ", React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, React.createElement(AccountLogo, { account: selectedAcc, size: 20 }), selectedAcc.name)))),
         err ? React.createElement("div", { style: styles.formErr }, err) : null,
         React.createElement("div", { style: styles.formActions },
             onDelete ? (React.createElement("button", { style: styles.deleteBtn, onClick: onDelete }, "\u09AE\u09C1\u099B\u09C7 \u09AB\u09C7\u09B2\u09C1\u09A8")) : null,

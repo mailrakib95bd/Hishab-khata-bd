@@ -851,7 +851,8 @@
       wallet && h("div", null,
         h("label", { style: S.label }, "পেমেন্ট অ্যাকাউন্ট (এখান থেকেই খরচ কাটবে)"),
         h("select", { style: S.input, value: payment, "aria-label": "পেমেন্ট অ্যাকাউন্ট", onChange: (e) => { setPayment(e.target.value); setDirty(true); setErrors([]); } },
-          payOptions.map((o) => h("option", { key: o.value, value: o.value }, `${o.label} — ব্যালেন্স ${balText(o.balance)}`)))),
+          payOptions.map((o) => h("option", { key: o.value, value: o.value }, `${o.label} — ব্যালেন্স ${balText(o.balance)}`))),
+        fbSelIcon(payment, payOptions) && h("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--hk-text-muted)", marginTop: 4, marginBottom: 8 } }, "বেছে নেওয়া হয়েছে: ", fbSelIcon(payment, payOptions))),
       !initial && quick.length > 0 && h("div", { style: { marginBottom: 12 } },
         h("div", { style: S.label }, "দ্রুত যোগ — আগে কেনা পণ্য"),
         h("div", { style: { display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 } }, quick.map((p) => h("button", { key: p.name, style: S.chip(false), onClick: () => addQuick(p) }, "+ " + p.name)))),
@@ -1494,21 +1495,53 @@
    * MORE
    * ------------------------------------------------------------------ */
   const MORE_TITLES = { products: "পণ্য তালিকা", categories: "ক্যাটাগরি", search: "খুঁজুন", budget: "মাসিক বাজেট" };
+  // মেনু ও ট্যাবের চিহ্ন — ইমোজির বদলে লাইন-আঁকা SVG (অ্যাপের Icon-এর মতোই)।
+  function FBMark({ name, size }) {
+    const s = size || 20;
+    const kids = {
+      search: [h("circle", { cx: 11, cy: 11, r: 8 }), h("line", { x1: 21, y1: 21, x2: 16.65, y2: 16.65 })],
+      box: [h("path", { d: "M12 2l9 5v10l-9 5-9-5V7l9-5z" }), h("path", { d: "M12 12l9-5" }), h("path", { d: "M12 12v10" }), h("path", { d: "M12 12L3 7" })],
+      tag: [h("path", { d: "M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" }), h("line", { x1: 7, y1: 7, x2: 7.01, y2: 7 })],
+      coin: [h("circle", { cx: 12, cy: 12, r: 10 }), h("text", { x: 12, y: 16, textAnchor: "middle", fontSize: 12, fontWeight: 700, fill: "currentColor", stroke: "none" }, "৳")],
+      gear: [h("circle", { cx: 12, cy: 12, r: 3 }), h("path", { d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" })],
+      swap: [h("polyline", { points: "17 1 21 5 17 9" }), h("path", { d: "M3 11V9a4 4 0 0 1 4-4h14" }), h("polyline", { points: "7 23 3 19 7 15" }), h("path", { d: "M21 13v2a4 4 0 0 1-4 4H3" })],
+      home: [h("path", { d: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }), h("polyline", { points: "9 22 9 12 15 12 15 22" })],
+      cart: [h("circle", { cx: 9, cy: 21, r: 1 }), h("circle", { cx: 20, cy: 21, r: 1 }), h("path", { d: "M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" })],
+      chart: [h("line", { x1: 18, y1: 20, x2: 18, y2: 10 }), h("line", { x1: 12, y1: 20, x2: 12, y2: 4 }), h("line", { x1: 6, y1: 20, x2: 6, y2: 14 })],
+      people: [h("path", { d: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" }), h("circle", { cx: 9, cy: 7, r: 4 }), h("path", { d: "M23 21v-2a4 4 0 0 0-3-3.87" }), h("path", { d: "M16 3.13a4 4 0 0 1 0 7.75" })],
+    }[name];
+    if (!kids) return null;
+    return h("svg", { width: s, height: s, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", style: { flexShrink: 0 } }, kids);
+  }
+  // "m:cash" / "a:<id>" → লোগো + নাম। নামের অ্যাকাউন্টের ক্ষেত্রে wallet.options-এর
+  // লেখা (নাম) দিয়ে providerOf মেলায়। MethodIcon/AccountLogo app.js-এর — রেন্ডারের
+  // সময় (call time) পাওয়া যায়, এই ফাইলের শুরুর মন্তব্য অনুযায়ী।
+  function fbSelIcon(sel, options) {
+    if (!sel) return null;
+    const o = (options || []).find((x) => x.value === sel);
+    if (!o) return null;
+    if (sel.indexOf("a:") === 0)
+      return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(AccountLogo, { account: { name: o.label }, size: 20 }), o.label);
+    const m = METHODS.find((x) => x.key === sel.slice(2));
+    if (!m) return null;
+    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(MethodIcon, { methodKey: m.key, label: o.label, size: 20 }), o.label);
+  }
+
   function MoreTab({ ctx, view, setView }) {
     if (view) return h("div", null,
       h("button", { onClick: () => setView(null), style: { background: "none", border: "none", color: "var(--hk-gold)", fontFamily: F, fontWeight: 600, fontSize: 14, minHeight: 40, padding: "0 4px 6px" } }, "‹ আরও"),
       h("div", { style: Object.assign({}, S.h2, { fontSize: 19, marginTop: 0 }) }, MORE_TITLES[view]),
       view === "products" ? h(ProductsView, { ctx }) : view === "categories" ? h(CategoriesView, { ctx }) : view === "search" ? h(SearchView, { ctx }) : h(BudgetView, { ctx }));
     const items = [
-      ["🔎", "খুঁজুন", "পণ্য, সদস্য, বাজার বা এলাকা", () => setView("search")],
-      ["📦", "পণ্য তালিকা", "সব পণ্য ও তাদের দামের ইতিহাস", () => setView("products")],
-      ["🏷️", "ক্যাটাগরি", "গ্রোসারি ও গৃহস্থালির ক্যাটাগরি", () => setView("categories")],
-      ["💰", "মাসিক বাজেট", "সীমা ঠিক করুন, সতর্কতা দেখুন", () => setView("budget")],
-      ["⚙️", "পরিবারের সেটিংস", "নাম, আইকন, মেরামত, পরিবার ছাড়া", () => ctx.openSheet({ type: "settings" })],
-      ["🔁", "পরিবার বদলান", `${ctx.families.length}টি পরিবার`, () => ctx.openSheet({ type: "switcher" })],
+      ["search", "খুঁজুন", "পণ্য, সদস্য, বাজার বা এলাকা", () => setView("search")],
+      ["box", "পণ্য তালিকা", "সব পণ্য ও তাদের দামের ইতিহাস", () => setView("products")],
+      ["tag", "ক্যাটাগরি", "গ্রোসারি ও গৃহস্থালির ক্যাটাগরি", () => setView("categories")],
+      ["coin", "মাসিক বাজেট", "সীমা ঠিক করুন, সতর্কতা দেখুন", () => setView("budget")],
+      ["gear", "পরিবারের সেটিংস", "নাম, আইকন, মেরামত, পরিবার ছাড়া", () => ctx.openSheet({ type: "settings" })],
+      ["swap", "পরিবার বদলান", `${ctx.families.length}টি পরিবার`, () => ctx.openSheet({ type: "switcher" })],
     ];
     return h("div", null, items.map(([ic, t, sub, fn]) => h("button", { key: t, onClick: fn, style: Object.assign({}, S.card, { display: "flex", width: "100%", alignItems: "center", gap: 14, textAlign: "left", color: "var(--hk-text)", fontFamily: F, padding: "13px 16px", marginBottom: 8 }) },
-      h("span", { style: { fontSize: 24 } }, ic), h("span", { style: { flex: 1 } }, h("div", { style: { fontWeight: 700 } }, t), h("div", { style: S.muted }, sub)),
+      h(FBMark, { name: ic, size: 24 }), h("span", { style: { flex: 1 } }, h("div", { style: { fontWeight: 700 } }, t), h("div", { style: S.muted }, sub)),
       h("span", { style: S.muted }, "›"))));
   }
 
@@ -1517,7 +1550,7 @@
    *   mode "full"     — opened from the ☰ menu: own full-screen frame + bottom nav
    *   mode "embedded" — the Family tab: sits inside the app page, nav on top
    * ------------------------------------------------------------------ */
-  const TABS = [["home", "🏠", "হোম"], ["bazar", "🛒", "বাজার"], ["reports", "📊", "রিপোর্ট"], ["family", "👥", "পরিবার"], ["more", "⚙️", "আরও"]];
+  const TABS = [["home", "home", "হোম"], ["bazar", "cart", "বাজার"], ["reports", "chart", "রিপোর্ট"], ["family", "people", "পরিবার"], ["more", "gear", "আরও"]];
 
   function useToast() {
     const [t, setT] = useState(null);
@@ -1663,7 +1696,7 @@
       ? { display: "flex", gap: 4, background: "var(--hk-card)", border: "1px solid var(--hk-border)", borderRadius: 14, padding: 4, marginBottom: 12 }
       : { display: "flex", background: "var(--hk-card)", borderTop: "1px solid var(--hk-border)", padding: "6px 4px calc(6px + env(safe-area-inset-bottom))" } },
       TABS.map(([k, ic, label]) => h("button", { key: k, role: "tab", "aria-selected": tab === k, onClick: () => { if (k === tab && k === "more") setMoreView(null); setTab(k); }, style: { flex: 1, minHeight: 48, border: "none", borderRadius: 10, background: embedded && tab === k ? "var(--hk-gold)" : "transparent", color: tab === k ? (embedded ? "#1a1a1a" : "var(--hk-gold)") : "var(--hk-text-muted)", fontFamily: F, fontSize: 11.5, fontWeight: tab === k ? 700 : 500, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1, padding: 0 } },
-        h("span", { style: { fontSize: 19, lineHeight: 1 } }, ic), label)));
+        h(FBMark, { name: ic, size: 19 }), label)));
 
     const body = D.fam.loading && !D.myMember ? h(Loading) : D.fam.error ? h(ErrorBox, { msg: D.fam.error, onRetry: D.reload }) :
       !D.myMember ? h(Loading) :

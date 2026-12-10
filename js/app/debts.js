@@ -411,7 +411,7 @@ function DebtDetail({ debt, onClose, onUpdate, onDelete, onAddRepayment, onUpdat
                         r.time ? `, ${formatTimeBn(r.time)}` : "",
                         " \u2014 ",
                         formatTaka(r.amount),
-                        (r.accountId || r.method) ? ` · ${r.accountId ? ((userAccounts || []).find((a) => a.id === r.accountId) || {}).name || "মুছে ফেলা অ্যাকাউন্ট" : methodLabel(r.method)}` : "",
+                        (r.accountId || r.method) ? React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 4 } }, " · ", selIcon(r.accountId ? `a:${r.accountId}` : `m:${r.method || "cash"}`, userAccounts) || (r.accountId ? "মুছে ফেলা অ্যাকাউন্ট" : methodLabel(r.method))) : "",
                         r.note ? ` (${r.note})` : ""),
                     React.createElement("div", { style: { fontSize: 11.5, color: "var(--hk-text-muted)", marginTop: 2 } }, "\u098F\u0987 \u09AA\u09B0\u09BF\u09B6\u09CB\u09A7\u09C7\u09B0 \u09AA\u09B0 \u0985\u09AC\u09B6\u09BF\u09B7\u09CD\u099F: ", formatTaka(r.remainingAfter))),
                 React.createElement("div", { style: { display: "flex", gap: 4 } },

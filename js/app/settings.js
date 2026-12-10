@@ -330,16 +330,15 @@ function SettingsModal({ transactions, budget, specialDays, onSaveSpecialDays, o
                             React.createElement(Icon, { name: "edit", size: 12, style: { opacity: 0.55, flexShrink: 0 } }))),
                         React.createElement("div", { style: styles.accountEmail }, user.email))),
                 React.createElement("div", { style: styles.syncStatusRow },
-                    React.createElement(Icon, { name: "sync", size: 13, style: { verticalAlign: "-2px", marginRight: 4 } }),
                     !isOnline
-                        ? "📴 অফলাইন — ইন্টারনেট এলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে"
+                        ? React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(Icon, { name: "cloudOff", size: 13 }), "অফলাইন — ইন্টারনেট এলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে")
                         : syncStatus === "syncing"
-                            ? "☁️ সিঙ্ক হচ্ছে"
+                            ? React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(Icon, { name: "sync", size: 13 }), "সিঙ্ক হচ্ছে")
                             : syncStatus === "error"
-                                ? "⚠️ সিঙ্ক ব্যর্থ"
+                                ? React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(Icon, { name: "warn", size: 13 }), "সিঙ্ক ব্যর্থ")
                                 : pendingChanges > 0
-                                    ? "⏳ অপেক্ষমাণ"
-                                    : "✓ সিঙ্ক সম্পন্ন",
+                                    ? React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(Icon, { name: "clock", size: 13 }), "অপেক্ষমাণ")
+                                    : React.createElement("span", { style: { display: "inline-flex", alignItems: "center", gap: 5 } }, React.createElement(Icon, { name: "check", size: 13 }), "সিঙ্ক সম্পন্ন"),
                     pendingChanges > 0 && React.createElement("span", { style: styles.pendingBadge },
                         toBnDigits(pendingChanges),
                         " \u09AA\u09C7\u09A8\u09CD\u09A1\u09BF\u0982")),

@@ -3,9 +3,9 @@
 // below) throw away every asset it cached under the old name — including
 // the previously-cached index.html/app.js that kept serving stale code
 // no matter how many times the underlying files were updated.
-// v46 প্ল্যানিং-ফিক্স জিপে ব্যবহৃত (এখনো ডেপ্লয় হয়নি), তাই আইকন-ফিক্সে v47 —
-// দুটো আলাদা v46 থাকলে ফোন পুরনো ক্যাশ ধরে রাখতে পারত।
-const CACHE_NAME = "hisab-khata-v47";
+// v46 প্ল্যানিং-ফিক্স আর v47 আইকন-ফিক্স — দুটোই মেইনে উঠেছে (লাইভ এখন v47),
+// তাই এই প্রিভিউ/পরের ধাপে v48 — নইলে ফোন পুরনো ক্যাশ ধরে রাখতে পারত।
+const CACHE_NAME = "hisab-khata-v48";
 const CORE_ASSETS = [
   "./index.html",
   "./manifest.json",

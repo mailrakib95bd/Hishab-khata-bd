@@ -3,7 +3,13 @@
 //   descending coins (taking a loan shrinks). No hand emoji anywhere.
 // - MethodIcon (app.js): real logo images for bkash/nagad/rocket, clean
 //   SVG marks for cash/bank/card, named-account logos via providerOf.
-// - Dashboard wallet tiles must stay untouched.
+// - Dashboard wallet tiles use MethodIcon (real logos / SVG marks).
+// - Items 1-10 (2026-12-10): logo rows under the Planning contribution,
+//   Bazar payment, entry-account and search-method selects; debt-repayment
+//   rows show the medium logo; logo-less providers (Visa/Mastercard incl.)
+//   get brand-coloured text marks instead of coloured circles; Bazar menu +
+//   tabs, Planning action rows, Timeline transfer rows and the Settings sync
+//   status use line-drawn SVG marks instead of emoji.
 // Run: node tests/icons.test.js
 "use strict";
 const fs = require("fs");
@@ -150,6 +156,104 @@ check(!appSrc.includes("ACCOUNT_ICONS"), "ACCOUNT_ICONS (coloured-circle emoji) 
 const searchSrc = fs.readFileSync(path.join(__dirname, "..", "js", "app", "reports-search.js"), "utf8");
 check(searchSrc.includes("React.createElement(MethodIcon, { methodKey: m.key"), "search quick-filter chips must use MethodIcon");
 const swSrc = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8");
-check(swSrc.includes('hisab-khata-v47'), "service worker cache must be v47 (v46 belongs to the deferred planning zip)");
+check(swSrc.includes('hisab-khata-v48'), "service worker cache must be v48 (live is already v47, so v48 forces phones to fetch the new JS)");
 
-console.log("✓ icons: Qard pair + medium logos (" + checks + " checks)");
+/* ---------------- load the real Icon + ICON_PATHS from app.js ---------------- */
+const iconPathsStart = appSrc.indexOf("const ICON_PATHS = {");
+assert(iconPathsStart !== -1, "ICON_PATHS not found in app.js");
+const iconFnStart = appSrc.indexOf("function Icon(", iconPathsStart);
+assert(iconFnStart !== -1, "Icon not found in app.js");
+const iconFnEnd = appSrc.indexOf("\n}\n", iconFnStart);
+assert(iconFnEnd !== -1, "Icon end not found");
+const iconRegion = appSrc.slice(iconPathsStart, iconFnEnd + 3);
+const iconSandbox = { React, Fragment, console };
+iconSandbox.window = iconSandbox;
+vm.createContext(iconSandbox);
+vm.runInContext(iconRegion + "\nthis.__Icon = Icon;", iconSandbox);
+const Icon = iconSandbox.__Icon;
+assert(typeof Icon === "function", "Icon not found in app.js region");
+vm.runInContext("this.__AccountLogo = AccountLogo;", appSandbox);
+const AccountLogo = appSandbox.__AccountLogo;
+assert(typeof AccountLogo === "function", "AccountLogo not found in app.js region");
+
+/* ---------------- Icon: the new sync/transfer marks ---------------- */
+const iconPath = (name) => { const t = expand(Icon({ name, size: 16 })); return t && t.host === "svg" ? t : null; };
+check(iconPath("check") && find(iconPath("check"), (n) => n.host === "path" && String(n.props.d || "").startsWith("M20 6")).length === 1, "Icon(check) must be a checkmark svg");
+check(iconPath("warn") && find(iconPath("warn"), (n) => n.host === "path" && String(n.props.d || "").includes("10.29")).length === 1, "Icon(warn) must be a warning-triangle svg");
+check(iconPath("clock") && find(iconPath("clock"), (n) => n.host === "circle" && String(n.props.r) === "9").length === 1, "Icon(clock) must be a clock svg");
+check(iconPath("cloud") && find(iconPath("cloud"), (n) => n.host === "path" && String(n.props.d || "").startsWith("M18 10")).length === 1, "Icon(cloud) must be a cloud svg");
+check(iconPath("cloudOff") && find(iconPath("cloudOff"), (n) => n.host === "path" && String(n.props.d || "").includes("M22.61")).length === 1, "Icon(cloudOff) must be a cloud-off svg");
+check(iconPath("transfer") && find(iconPath("transfer"), (n) => n.host === "path" && String(n.props.d || "").startsWith("M7 7")).length === 1, "Icon(transfer) must be the swap-arrows svg");
+
+/* ---------------- AccountLogo: logo-less providers get text marks ---------------- */
+const visaTree = expand(AccountLogo({ account: { name: "ভিসা কার্ড", type: "card", provider: "visa" }, size: 30 }));
+check(hasText(visaTree, "VISA"), "Visa account must show the VISA wordmark");
+check(visaTree.props.style && visaTree.props.style.color === "#1A1F71" && !visaTree.props.style.borderRadius, "Visa wordmark must be navy text, not a coloured circle");
+const mcTree = expand(AccountLogo({ account: { name: "মাস্টারকার্ড", type: "card", provider: "master" }, size: 30 }));
+const mcFills = find(mcTree, (n) => n.host === "circle").map((n) => n.props.fill);
+check(mcFills.includes("#EB001B") && mcFills.includes("#F79E1B"), "Mastercard must show the red + yellow circles, got " + JSON.stringify(mcFills));
+const siblTree = expand(AccountLogo({ account: { name: "SIBL", type: "bank", provider: "sibl" }, size: 30 }));
+check(hasText(siblTree, "SIBL"), "logo-less bank must show its abbreviation as text");
+check(siblTree.props.style && !siblTree.props.style.borderRadius && !siblTree.props.style.background, "logo-less bank text mark must not be a coloured circle");
+const amexTree = expand(AccountLogo({ account: { name: "আমেরিকান এক্সপ্রেস", type: "card", provider: "amex" }, size: 30 }));
+check(find(amexTree, (n) => n.host === "img" && n.props.src === "assets/logos/amex.png").length === 1, "Amex (has a logo file) must still show its real logo");
+
+/* ---------------- items 1+8: Planning contribution form + action rows ---------------- */
+const planningSrc = fs.readFileSync(path.join(__dirname, "..", "js", "family", "family-planning.js"), "utf8");
+check(planningSrc.includes("const pmIcon = fpMethodIcon(paymentMethod);"), "planning contribution form must resolve the payment-method logo");
+check(planningSrc.includes("const paIcon = wallet ? fpSelIcon(payAccount, payOptions) : null;"), "planning contribution form must resolve the pay-account logo from payOptions (bank-filtered)");
+check(planningSrc.includes("h(FPMark, { name: icon, size: 18 })"), "planning action rows must render FPMark");
+check(planningSrc.includes('{ icon: "people", label: "সদস্যদের অবদান"'), "planning members row must use the people mark");
+check(planningSrc.includes('{ icon: "receipt", label: "খরচের হিসাব"'), "planning expenses row must use the receipt mark");
+check(planningSrc.includes('{ icon: "list", label: "ইতিহাস / অডিট লগ"'), "planning history row must use the list mark");
+check(planningSrc.includes('{ icon: "check", label: "অনুমোদন করুন"'), "planning approve row must use the check mark");
+check(planningSrc.includes('{ icon: "star", label: "সম্পন্ন করুন"'), "planning complete row must use the star mark");
+check(planningSrc.includes('{ icon: "edit", label: "সম্পাদনা"'), "planning edit row must use the pencil mark");
+check(planningSrc.includes('{ icon: "bell", label: "অনুমোদন কেন্দ্র"'), "planning approval-centre row must use the bell mark");
+check(planningSrc.includes('{ icon: "shield", label: `অবদান যাচাই'), "planning verify-contributions row must use the shield mark");
+check(planningSrc.includes("bell: [h(\"path\", { d: \"M18 8A6 6"), "FPMark must define a bell mark");
+check(planningSrc.includes("shield: [h(\"path\", { d: \"M12 22s8-4 8-10"), "FPMark must define a shield mark");
+check(!planningSrc.includes('{ icon: "👨‍👩‍👧", label: "সদস্যদের অবদান"'), "planning action rows must not use the family emoji anymore");
+
+/* ---------------- items 2+7: Bazar payment dropdown, menu + tabs ---------------- */
+const bazarSrc = fs.readFileSync(path.join(__dirname, "..", "js", "family", "family-bazar.js"), "utf8");
+check(bazarSrc.includes("fbSelIcon(payment, payOptions)"), "bazar payment dropdown must show the selected-account logo row");
+check(bazarSrc.includes("h(FBMark, { name: ic, size: 24 })"), "bazar menu must render FBMark");
+check(bazarSrc.includes("h(FBMark, { name: ic, size: 19 })"), "bazar bottom tabs must render FBMark");
+check(bazarSrc.includes('["box", "পণ্য তালিকা"'), "bazar menu must use the box mark for products");
+check(bazarSrc.includes('["tag", "ক্যাটাগরি"'), "bazar menu must use the tag mark for categories");
+check(bazarSrc.includes('["coin", "মাসিক বাজেট"'), "bazar menu must use the coin mark for budget");
+check(bazarSrc.includes('[["home", "home", "হোম"], ["bazar", "cart", "বাজার"], ["reports", "chart", "রিপোর্ট"], ["family", "people", "পরিবার"], ["more", "gear", "আরও"]]'), "bazar tabs must use mark keys, not emoji");
+check(!bazarSrc.includes('["📦", "পণ্য তালিকা"'), "bazar menu must not use the 📦 emoji anymore");
+check(!bazarSrc.includes('[["home", "🏠", "হোম"]'), "bazar tabs must not use the 🏠 emoji anymore");
+
+/* ---------------- item 3: debt repayment rows show the medium logo ---------------- */
+check(debtsSrc.includes('selIcon(r.accountId ? `a:${r.accountId}` : `m:${r.method || "cash"}`, userAccounts)'), "debt repayment rows must show the medium logo via selIcon");
+
+/* ---------------- item 4: entry-form account select shows the logo ---------------- */
+check(appSrc.includes("const selectedAcc = accountId ? (methodAccounts || []).find((a) => a.id === accountId) || null : null;"), "entry form must resolve the selected account");
+check(appSrc.includes("React.createElement(AccountLogo, { account: selectedAcc, size: 20 })"), "entry-form account select must show the selected account logo");
+
+/* ---------------- item 5: search method dropdown shows the logo ---------------- */
+check(searchSrc.includes("React.createElement(MethodIcon, { methodKey: method, size: 16 })"), "search method dropdown must show the selected medium logo");
+check(searchSrc.includes('method !== "all" && (React.createElement("div"'), "search logo row must appear only when a medium is chosen");
+
+/* ---------------- item 6: no coloured abbr circles left ---------------- */
+check(!appSrc.includes('borderRadius: "50%", background: p.color'), "AccountLogo must not render the coloured abbr circle anymore");
+
+/* ---------------- item 9: timeline transfer rows use the transfer mark ---------------- */
+check(appSrc.includes('React.createElement(Icon, { name: "transfer", size: 20 })'), "timeline transfer rows must use the transfer mark");
+check(!appSrc.includes('styles.txIcon }, "🔁"'), "timeline transfer rows must not use the 🔁 emoji");
+
+/* ---------------- item 10: settings sync status uses Icon marks ---------------- */
+const settingsSrc = fs.readFileSync(path.join(__dirname, "..", "js", "app", "settings.js"), "utf8");
+check(settingsSrc.includes('React.createElement(Icon, { name: "cloudOff", size: 13 })'), "sync status must show a cloud-off mark when offline");
+check(settingsSrc.includes('React.createElement(Icon, { name: "warn", size: 13 })'), "sync status must show a warning mark on failure");
+check(settingsSrc.includes('React.createElement(Icon, { name: "clock", size: 13 })'), "sync status must show a clock mark while pending");
+check(settingsSrc.includes('React.createElement(Icon, { name: "check", size: 13 })'), "sync status must show a check mark when synced");
+check(!settingsSrc.includes("📴 অফলাইন"), "sync status must not use the 📴 emoji");
+check(!settingsSrc.includes("☁️ সিঙ্ক হচ্ছে"), "sync status must not use the ☁️ emoji");
+check(!settingsSrc.includes("⏳ অপেক্ষমাণ"), "sync status must not use the ⏳ emoji");
+check(!settingsSrc.includes("✓ সিঙ্ক সম্পন্ন"), "sync status must not use the ✓ text mark");
+
+console.log("✓ icons: Qard pair + medium logos + items 1-10 (" + checks + " checks)");
