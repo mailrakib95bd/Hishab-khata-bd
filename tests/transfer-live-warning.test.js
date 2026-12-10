@@ -57,13 +57,18 @@ const METHODS = [
 const methodLabel = (m) => (METHODS.find((x) => x.key === m) || {}).label || m;
 const styles = new Proxy({}, { get: () => ({}) });
 const ModalShell = ({ children }) => h("div", null, children);
+// debts.js calls these app.js globals at render time (selIcon shows the
+// chosen medium/account's logo beside the transfer selects) — in the real
+// app app.js is loaded before anything renders; here they are stubs.
+const AccountLogo = ({ account }) => h("span", null, (account || {}).name || "");
+const MethodIcon = ({ methodKey, label }) => h("span", null, label || methodKey || "");
 const sandbox = {
   React, Fragment,
   useState: React.useState, useMemo: React.useMemo, useRef: React.useRef,
   useCallback: React.useCallback, useEffect: React.useEffect,
   styles, METHODS, methodLabel,
   todayStr: () => "2026-12-02", nowTimeStr: () => "13:00",
-  ModalShell,
+  ModalShell, AccountLogo, MethodIcon,
   console,
 };
 sandbox.window = sandbox;
