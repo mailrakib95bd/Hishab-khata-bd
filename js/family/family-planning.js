@@ -60,9 +60,45 @@
     return h("div", { style: Object.assign({}, S.card, { textAlign: "center", padding: "12px 8px" }) },
       h("div", { style: S.muted }, label), h("div", { style: { fontFamily: SERIF, fontSize: 19, marginTop: 2 } }, value));
   }
+  // অ্যাকশন সারির চিহ্ন — ইমোজির বদলে লাইন-আঁকা SVG (অ্যাপের Icon-এর মতোই)।
+  function FPMark({ name, size }) {
+    const s = size || 18;
+    const kids = {
+      people: [h("path", { d: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" }), h("circle", { cx: 9, cy: 7, r: 4 }), h("path", { d: "M23 21v-2a4 4 0 0 0-3-3.87" }), h("path", { d: "M16 3.13a4 4 0 0 1 0 7.75" })],
+      receipt: [h("path", { d: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" }), h("polyline", { points: "14 2 14 8 20 8" }), h("line", { x1: 16, y1: 13, x2: 8, y2: 13 }), h("line", { x1: 16, y1: 17, x2: 8, y2: 17 })],
+      list: [h("line", { x1: 8, y1: 6, x2: 21, y2: 6 }), h("line", { x1: 8, y1: 12, x2: 21, y2: 12 }), h("line", { x1: 8, y1: 18, x2: 21, y2: 18 }), h("line", { x1: 3, y1: 6, x2: 3.01, y2: 6 }), h("line", { x1: 3, y1: 12, x2: 3.01, y2: 12 }), h("line", { x1: 3, y1: 18, x2: 3.01, y2: 18 })],
+      check: [h("path", { d: "M22 11.08V12a10 10 0 1 1-5.93-9.14" }), h("polyline", { points: "22 4 12 14.01 9 11.01" })],
+      star: [h("polygon", { points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" })],
+      edit: [h("path", { d: "M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" })],
+      bell: [h("path", { d: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" }), h("path", { d: "M13.73 21a2 2 0 0 1-3.46 0" })],
+      shield: [h("path", { d: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" }), h("polyline", { points: "9 12 11 14 15 10" })],
+    }[name];
+    if (!kids) return null;
+    return h("svg", { width: s, height: s, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", style: { flexShrink: 0 } }, kids);
+  }
+  // পেমেন্ট মাধ্যমের লেখা → মাধ্যমের চাবি (FPCore.PAYMENT_METHODS-এর লেখাগুলো)।
+  const FP_METHOD_BY_LABEL = { "নগদ": "cash", "বিকাশ": "bkash", "নগদ (Nagad)": "nagad", "রকেট": "rocket", "ব্যাংক ট্রান্সফার": "bank", "অন্যান্য": null };
+  // "m:cash" / "a:<id>" → লোগো + নাম। নামের অ্যাকাউন্টের ক্ষেত্রে wallet.options-এর
+  // লেখা (নাম) দিয়ে providerOf মেলায়। MethodIcon/AccountLogo app.js-এর — রেন্ডারের
+  // সময় (call time) পাওয়া যায়, debts.js-এর selIcon-এর মতোই।
+  function fpSelIcon(sel, options) {
+    if (!sel) return null;
+    const o = (options || []).find((x) => x.value === sel);
+    if (!o) return null;
+    if (sel.indexOf("a:") === 0)
+      return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(AccountLogo, { account: { name: o.label }, size: 20 }), o.label);
+    const m = METHODS.find((x) => x.key === sel.slice(2));
+    if (!m) return null;
+    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(MethodIcon, { methodKey: m.key, label: o.label, size: 20 }), o.label);
+  }
+  function fpMethodIcon(label) {
+    const key = FP_METHOD_BY_LABEL[label];
+    if (!key) return null;
+    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(MethodIcon, { methodKey: key, label, size: 20 }), label);
+  }
   function FPActionRow({ icon, label, onClick }) {
     return h("button", { onClick, style: { display: "flex", width: "100%", alignItems: "center", gap: 10, background: "none", border: "none", borderBottom: "1px solid var(--hk-border-light)", padding: "11px 0", color: "var(--hk-text)", fontFamily: F, textAlign: "left", fontSize: 14 } },
-      h("span", { style: { fontSize: 18 } }, icon), h("span", { style: { flex: 1 } }, label), h("span", { style: S.muted }, "›"));
+      h(FPMark, { name: icon, size: 18 }), h("span", { style: { flex: 1 } }, label), h("span", { style: S.muted }, "›"));
   }
   function monthsBetween(a, b) {
     if (!a || !b) return "";
@@ -223,14 +259,14 @@
           h("span", { style: Object.assign({}, S.muted, { marginLeft: 4 }) }, `${bn(participants.length)} জন সদস্য`))),
       canContribute && h("button", { style: Object.assign({}, S.btn, { marginBottom: 10 }), onClick: () => ctx.openSheet({ type: "plan-contribute", planId: plan.id }) }, "টাকা যোগ করুন"),
       h("div", { style: S.card },
-        h(FPActionRow, { icon: "👨‍👩‍👧", label: "সদস্যদের অবদান", onClick: () => ctx.openSheet({ type: "plan-members", planId: plan.id }) }),
-        h(FPActionRow, { icon: "🧾", label: "খরচের হিসাব", onClick: () => ctx.openSheet({ type: "plan-expenses", planId: plan.id }) }),
-        h(FPActionRow, { icon: "📜", label: "ইতিহাস / অডিট লগ", onClick: () => ctx.openSheet({ type: "plan-history", planId: plan.id }) }),
-        plan.status === "pending_approval" && ctx.vis.admin && h(FPActionRow, { icon: "✅", label: "অনুমোদন করুন", onClick: () => ctx.openSheet({ type: "plan-approval", planId: plan.id }) }),
-        plan.status === "target_achieved" && ctx.vis.admin && h(FPActionRow, { icon: "🎉", label: "সম্পন্ন করুন", onClick: () => ctx.openSheet({ type: "plan-complete", planId: plan.id }) }),
-        canEdit && ["active", "target_achieved", "pending_approval"].includes(plan.status) && h(FPActionRow, { icon: "✏️", label: "সম্পাদনা", onClick: () => ctx.openSheet({ type: "plan-edit", planId: plan.id }) }),
-        ctx.vis.admin && h(FPActionRow, { icon: "🔔", label: "অনুমোদন কেন্দ্র", onClick: () => ctx.openSheet({ type: "plan-owner-center" }) }),
-        ctx.vis.admin && pendingContribs > 0 && h(FPActionRow, { icon: "🧾", label: `অবদান যাচাই (${bn(pendingContribs)})`, onClick: () => ctx.openSheet({ type: "plan-verify", planId: plan.id }) })),
+        h(FPActionRow, { icon: "people", label: "সদস্যদের অবদান", onClick: () => ctx.openSheet({ type: "plan-members", planId: plan.id }) }),
+        h(FPActionRow, { icon: "receipt", label: "খরচের হিসাব", onClick: () => ctx.openSheet({ type: "plan-expenses", planId: plan.id }) }),
+        h(FPActionRow, { icon: "list", label: "ইতিহাস / অডিট লগ", onClick: () => ctx.openSheet({ type: "plan-history", planId: plan.id }) }),
+        plan.status === "pending_approval" && ctx.vis.admin && h(FPActionRow, { icon: "check", label: "অনুমোদন করুন", onClick: () => ctx.openSheet({ type: "plan-approval", planId: plan.id }) }),
+        plan.status === "target_achieved" && ctx.vis.admin && h(FPActionRow, { icon: "star", label: "সম্পন্ন করুন", onClick: () => ctx.openSheet({ type: "plan-complete", planId: plan.id }) }),
+        canEdit && ["active", "target_achieved", "pending_approval"].includes(plan.status) && h(FPActionRow, { icon: "edit", label: "সম্পাদনা", onClick: () => ctx.openSheet({ type: "plan-edit", planId: plan.id }) }),
+        ctx.vis.admin && h(FPActionRow, { icon: "bell", label: "অনুমোদন কেন্দ্র", onClick: () => ctx.openSheet({ type: "plan-owner-center" }) }),
+        ctx.vis.admin && pendingContribs > 0 && h(FPActionRow, { icon: "shield", label: `অবদান যাচাই (${bn(pendingContribs)})`, onClick: () => ctx.openSheet({ type: "plan-verify", planId: plan.id }) })),
       canEdit && !confirmDelete && h("button", { style: S.danger, disabled: busy, onClick: () => setConfirmDelete(true) }, "পরিকল্পনাটি মুছে ফেলুন"),
       canEdit && confirmDelete && h("div", { style: Object.assign({}, S.card, { borderColor: "var(--hk-danger)" }) },
         h("div", { style: { fontWeight: 700, marginBottom: 4 } }, "পরিকল্পনাটি মুছে ফেলবেন?"),
@@ -362,6 +398,9 @@
     const slow = useSlowFlag(busy);
     // B9: কোনো ঘর ঠিক করলেই পুরোনো ভুলের লেখা সাথে সাথে চলে যায়
     const clearErrors = () => { if (errors.length) setErrors([]); };
+    // বাছাই করা মাধ্যম/অ্যাকাউন্টের লোগো — payOptions (ব্যাংক বাদ, N2) দিয়ে মেলায়
+    const pmIcon = fpMethodIcon(paymentMethod);
+    const paIcon = wallet ? fpSelIcon(payAccount, payOptions) : null;
     if (!plan) return h(Sheet, { title: "অবদান যোগ করুন", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
     // A2: লেখার সময়ই ব্যালেন্স/শূন্য/অ্যাকাউন্ট যাচাই — জমা বোতাম চাপার অপেক্ষা নয়
     const liveV = claimedAmount === "" ? { ok: true, errors: [] } : FPCore.validateContributionDraft({ claimedAmount, date, payAccount, wallet });
@@ -390,8 +429,10 @@
       h(FPDateField, { value: date, label: "তারিখ", max: today(), onChange: (v) => { setDate(v); clearErrors(); } }),
       h("label", { style: S.label }, "পেমেন্ট মাধ্যম"),
       h("select", { style: S.input, value: paymentMethod, onChange: (e) => { setPaymentMethod(e.target.value); clearErrors(); } }, FPCore.PAYMENT_METHODS.map((m) => h("option", { key: m, value: m }, FPCore.paymentMethodLabel(m)))),
+      pmIcon && h("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--hk-text-muted)", marginTop: 4, marginBottom: 8 } }, "বেছে নেওয়া হয়েছে: ", pmIcon),
       wallet && h("label", { style: S.label }, "কোন অ্যাকাউন্ট থেকে টাকা যাবে"),
       wallet && h("select", { style: S.input, value: payAccount, onChange: (e) => { setPayAccount(e.target.value); clearErrors(); } }, payOptions.map((o) => h("option", { key: o.value, value: o.value }, `${o.label} — ব্যালেন্স ৳${bn(o.balance)}`))),
+      paIcon && h("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--hk-text-muted)", marginTop: 4, marginBottom: 8 } }, "বেছে নেওয়া হয়েছে: ", paIcon),
       h("div", { style: Object.assign({}, S.muted, { fontSize: 12, marginBottom: 10 }) }, "ℹ️ মালিক যাচাই করলেই তবে আপনার অ্যাকাউন্ট থেকে টাকা কাটবে — যাচাইয়ের আগে টাকা কাটবে না।"),
       h("label", { style: S.label }, "নোট (ঐচ্ছিক)"),
       h("input", { style: S.input, placeholder: "যেমন: জানুয়ারির কিস্তি", value: note, onChange: (e) => { setNote(e.target.value); clearErrors(); } }));

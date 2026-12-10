@@ -88,6 +88,9 @@ const ctxObj = {
   formatTaka: (n) => "৳" + Math.round(n).toLocaleString("en-US"),
   formatDateBn: (s) => ({ full: s, month: "মাস", year: "২০২৬", day: "১", weekday: "" }),
   todayStr: () => today, useBackgroundScrollLock() {},
+  // app.js icon helpers the family files borrow at render time (call time)
+  METHODS: [{ key: "cash", label: "ক্যাশ" }, { key: "bank", label: "ব্যাংক" }, { key: "bkash", label: "বিকাশ" }, { key: "nagad", label: "নগদ" }, { key: "rocket", label: "রকেট" }, { key: "card", label: "কার্ড" }],
+  MethodIcon: () => null, AccountLogo: () => null,
 };
 ctxObj.window.React = React;
 vm.createContext(ctxObj);
