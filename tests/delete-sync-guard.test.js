@@ -122,7 +122,7 @@ const pieces = [
   sliceOf('const loadIdentityData = useCallback(async (identity) => {', '\n    }, []);'),
   sliceOf('const applyUserData = useCallback((data) => {', '\n    }, []);'),
   sliceOf('const persist = useCallback(async (key, data) => {', '\n    }, []);'),
-  sliceOf('const persistAll = useCallback((overrides) => persist(', '\n    // pin / theme / autoSync only'),
+  sliceOf('const persistAll = useCallback((overrides) => {', '\n    // pin / theme / autoSync only'),
   sliceOf('const pullCloudFor = useCallback(async (fbUser) => {', '\n    }, [applyUserData, loadIdentityData]);'),
   sliceOf('const scheduleCloudPush = useCallback((data) => {', '\n    }, [user, autoSync, isOnline]);'),
   sliceOf('const manualSync = async () => {', '\n    manualSyncRef.current = manualSync;'),
