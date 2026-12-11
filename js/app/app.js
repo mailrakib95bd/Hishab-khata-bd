@@ -1065,7 +1065,14 @@ function App() {
     // CURRENTLY LOADED identity's own key — every mutation below should route
     // through this so no field is ever dropped, and so User A's edits can
     // never land in User B's storage bucket.
-    const persistAll = useCallback((overrides) => persist(userDataKey(loadedIdentityRef.current || "guest"), Object.assign({ transactions,
+    const persistAll = useCallback((overrides) => {
+        // v51: updatedAt must never move backwards — an imported backup
+        // carries its old updatedAt in overrides, and Object.assign used to
+        // let it override the fresh stamp, so the next open could see
+        // cloud-newer-than-local and pull the old cloud copy over a restore.
+        const o = overrides || {};
+        const stamp = Math.max(Date.now(), typeof o.updatedAt === "number" && Number.isFinite(o.updatedAt) ? o.updatedAt : 0);
+        return persist(userDataKey(loadedIdentityRef.current || "guest"), Object.assign({ transactions,
         budget,
         tasks,
         specialDays,
@@ -1085,7 +1092,8 @@ function App() {
         readDailyMessageIds,
         dismissedDailyMessageIds,
         completedAdminTaskIds,
-        updatedAt: Date.now() }, overrides)), [transactions, budget, tasks, specialDays, debts, expenseCats, incomeCats, categoryBudgets, accountOpening, transfers, profileName, familyMembers, bazarItems, taxes, userAccounts, auditLog, readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds, persist]);
+        updatedAt: stamp }, o, { updatedAt: stamp }));
+    }, [transactions, budget, tasks, specialDays, debts, expenseCats, incomeCats, categoryBudgets, accountOpening, transfers, profileName, familyMembers, bazarItems, taxes, userAccounts, auditLog, readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds, persist]);
     // pin / theme / autoSync only — deliberately NOT part of persistAll, since
     // these belong to the device, not to whichever account is signed in
     const [autoSync, setAutoSync] = useState(true);
@@ -1153,7 +1161,18 @@ function App() {
             applyUserData(data);
             const nextLog = appendAudit(data.auditLog || [], `JSON ব্যাকআপ থেকে পুনরুদ্ধার করা হয়েছে`);
             setAuditLog(nextLog);
-            persistAll(Object.assign(Object.assign({}, data), { auditLog: nextLog }));
+            // v51: a restore is a local mutation owed to the cloud. Stamp it
+            // fresh (never the backup's old updatedAt) and set the durable
+            // pending-sync flag ourselves — relying on the state-change
+            // effect alone meant a silently-"successful" push (or no push)
+            // left the cloud copy newer, and the next open pulled it back
+            // over the restore.
+            const stamp = Math.max(Date.now(), typeof data.updatedAt === "number" && Number.isFinite(data.updatedAt) ? data.updatedAt + 1 : 0);
+            const identity = loadedIdentityRef.current;
+            if (identity && identity !== "guest") {
+                window.storage.set(pendingSyncKey(identity), String(stamp)).catch(() => { });
+            }
+            persistAll(Object.assign(Object.assign({}, data), { auditLog: nextLog, updatedAt: stamp }));
             return true;
         }
         catch (e) {
@@ -1440,7 +1459,17 @@ function App() {
                 // device edited the same account meanwhile, this push
                 // overwrites those edits; there is no merge here. (Same
                 // limit applies to every other push in this file.)
-                await window.FB.saveCloudData(fbUser.uid, localData);
+                // v51: re-stamp strictly newer than BOTH copies and persist
+                // locally before pushing, so the verified server copy wins
+                // the next open's timestamp comparison; clear the pending
+                // flag only after saveCloudData's server read-back passes.
+                // On failure the catch below shows "error" and the flag
+                // (set here) stays, so the push is retried next open.
+                const stamp = Math.max(Date.now(), localUpdatedAt + 1, cloudUpdatedAt + 1);
+                const toPush = Object.assign(Object.assign({}, localData), { updatedAt: stamp });
+                window.storage.set(pendingSyncKey(fbUser.uid), String(stamp)).catch(() => { });
+                await window.storage.set(userDataKey(fbUser.uid), JSON.stringify(toPush)).catch(() => { });
+                await window.FB.saveCloudData(fbUser.uid, toPush);
                 window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
             }
             else if (direction === "pull" && cloudData) {
@@ -1461,7 +1490,11 @@ function App() {
                 // no cloud copy at all and nothing to pull — first time this
                 // account has synced from this device: push its existing
                 // local data up rather than losing it
-                await window.FB.saveCloudData(fbUser.uid, localData);
+                const stamp = Math.max(Date.now(), localUpdatedAt + 1, cloudUpdatedAt + 1);
+                const toPush = Object.assign(Object.assign({}, localData), { updatedAt: stamp });
+                window.storage.set(pendingSyncKey(fbUser.uid), String(stamp)).catch(() => { });
+                await window.storage.set(userDataKey(fbUser.uid), JSON.stringify(toPush)).catch(() => { });
+                await window.FB.saveCloudData(fbUser.uid, toPush);
                 window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
             }
             setSyncStatus("synced");
@@ -1829,7 +1862,12 @@ function App() {
             suppressNextPush.current = false;
             return;
         }
-        localUpdatedAtRef.current = Date.now();
+        // v51: the pushed blob carries the stamp, so saveCloudData's
+        // read-back verifies THIS write (and a backup's old updatedAt in
+        // data can never move the cloud copy backwards).
+        const stamp = Math.max(Date.now(), data && typeof data.updatedAt === "number" && Number.isFinite(data.updatedAt) ? data.updatedAt : 0);
+        data = Object.assign(Object.assign({}, data), { updatedAt: stamp });
+        localUpdatedAtRef.current = stamp;
         // a push is now owed: mark it durably (per identity) BEFORE the
         // 1.5s debounce below, so closing the app inside that window can
         // no longer lose the mutation — the next open sees the flag and
@@ -1837,7 +1875,7 @@ function App() {
         // Fire-and-forget: a storage failure must never block the push.
         // NOT set for a suppressed push (early return above) — a suppressed
         // push owes nothing. Deliberately NOT cleared on logout.
-        window.storage.set(pendingSyncKey(user.uid), String(Date.now())).catch(() => { });
+        window.storage.set(pendingSyncKey(user.uid), String(stamp)).catch(() => { });
         if (!isOnline) {
             // no point even trying — queue it and let the reconnect effect
             // below retry automatically the moment the connection is back
@@ -1896,11 +1934,14 @@ function App() {
         }
         try {
             setSyncStatus("syncing");
+            const stamp = Date.now();
+            window.storage.set(pendingSyncKey(user.uid), String(stamp)).catch(() => { });
             await window.FB.saveCloudData(user.uid, {
                 transactions, budget, tasks, specialDays, debts, expenseCats, incomeCats,
                 categoryBudgets, accountOpening, transfers, profileName,
                 familyMembers, bazarItems, taxes, userAccounts, auditLog,
                 readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds,
+                updatedAt: stamp,
             });
             window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
             setSyncStatus("synced");
@@ -2295,9 +2336,16 @@ function App() {
             userAccounts: [],
             readNoticeIds: [], readDailyMessageIds: [], dismissedDailyMessageIds: [], completedAdminTaskIds: [],
         };
-        persistAll(cleared);
+        const stamp = Date.now();
+        persistAll(Object.assign(Object.assign({}, cleared), { updatedAt: stamp }));
         if (user && window.FB) {
-            window.FB.saveCloudData(user.uid, cleared).catch(() => { });
+            // v51: not fire-and-forget — if the verified push fails, the
+            // pending flag stays (next open retries the push instead of
+            // pulling the uncleared cloud copy back) and sync shows error.
+            window.storage.set(pendingSyncKey(user.uid), String(stamp)).catch(() => { });
+            window.FB.saveCloudData(user.uid, Object.assign(Object.assign({}, cleared), { updatedAt: stamp }))
+                .then(() => { window.storage.delete(pendingSyncKey(user.uid)).catch(() => { }); })
+                .catch(() => { setSyncStatus("error"); setPendingChanges((n) => Math.max(n, 1)); });
         }
     };
     const addTask = (data) => {

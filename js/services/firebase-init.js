@@ -178,12 +178,47 @@ window.FB = {
   async logOut() {
     await signOut(auth);
   },
+  // v51: the personal blob is the account's only copy in the cloud, so it
+  // must NOT use settle() — settle resolves after 4s even when the server
+  // never acknowledged, which made the app clear its pending-sync flag and
+  // show "সিঙ্ক সম্পন্ন" for pushes that never landed (2026-12-11: a restore
+  // showed synced locally while Firestore still held the old copy).
+  // loadCloudData is server-first for the same reason: plain getDoc can
+  // return the persistent-cache copy and hide that the server copy differs.
+  // Cache is only a fallback when the device is actually offline.
   async loadCloudData(uid) {
-    const snap = await getDoc(doc(db, "users", uid));
-    return snap.exists() ? snap.data() : null;
+    const ref = doc(db, "users", uid);
+    try {
+      const snap = FSNS.getDocFromServer ? await strict(FSNS.getDocFromServer(ref)) : await getDoc(ref);
+      return snap.exists() ? snap.data() : null;
+    } catch (e) {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const snap = await getDoc(ref);
+        return snap.exists() ? snap.data() : null;
+      }
+      throw e;
+    }
   },
+  // Resolves ONLY after the server acknowledges the write AND a server
+  // read-back shows updatedAt >= the stamp we sent; otherwise it throws
+  // (timeout / sync-not-verified) so callers keep the pending-sync flag
+  // and show an error instead of "synced". A caller-provided updatedAt is
+  // respected (app.js stamps max(now, local+1, cloud+1) so a push always
+  // wins the next timestamp comparison); otherwise stamp now. Returns
+  // the stamp. Family/planning writes keep settle() — only this
+  // whole-account blob is verified.
   async saveCloudData(uid, data) {
-    await setDoc(doc(db, "users", uid), { ...data, updatedAt: Date.now() });
+    const stamp = data && typeof data.updatedAt === "number" && Number.isFinite(data.updatedAt) ? data.updatedAt : Date.now();
+    const ref = doc(db, "users", uid);
+    await strict(_setDoc(ref, { ...data, updatedAt: stamp }));
+    if (FSNS.getDocFromServer) {
+      const snap = await strict(FSNS.getDocFromServer(ref));
+      const serverTs = snap.exists() && typeof snap.data().updatedAt === "number" ? snap.data().updatedAt : 0;
+      if (!snap.exists() || serverTs < stamp) {
+        throw Object.assign(new Error("সিঙ্ক যাচাই হয়নি — ডেটা সার্ভারে পৌঁছেছে কিনা নিশ্চিত হওয়া যায়নি"), { code: "sync-not-verified" });
+      }
+    }
+    return stamp;
   },
   // ---- admin-managed global collections: notices, dailyMessages,
   // adminSpecialDays. Reads are allowed for any signed-in user; writes are
