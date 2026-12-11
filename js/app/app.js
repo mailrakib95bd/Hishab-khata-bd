@@ -629,6 +629,42 @@ const LAST_UID_KEY = "hisabkhata-last-uid-v1"; // last signed-in Firebase UID, t
 function userDataKey(identity) {
     return identity === "guest" ? "hisabkhata-data-v1:guest" : `hisabkhata-data-v1:${identity}`;
 }
+// Durable "a cloud push is still owed" marker, per identity — set the moment
+// a local mutation is scheduled for upload (see scheduleCloudPush) and
+// cleared only once a push has actually succeeded. Unlike pendingChanges
+// (in-memory only) and localUpdatedAtRef (lost when the app closes), this
+// survives the app being closed inside the 1.5s push debounce, so the next
+// open can tell an owed push apart from a stale local copy. Deliberately NOT
+// cleared on logout — the push is still owed for that uid.
+function pendingSyncKey(uid) {
+    return `hisabkhata-pending-sync-v1:${uid}`;
+}
+// Pure sync-direction decision for pullCloudFor: which copy wins when this
+// device opens (or re-announces) an identity?
+//   pending push owed -> "push": never pull over a mutation that hasn't
+//                         reached the cloud yet, or a delete comes back.
+//   no local data     -> "pull": nothing local to protect; first sync.
+//   local newer       -> "push": this device moved on.
+//   cloud newer, equal, or either timestamp missing/legacy -> "pull": old
+//                         blobs carry no updatedAt, so treat them as
+//                         unknown (0) and keep the old behaviour instead of
+//                         flipping legacy users into push loops.
+//   nothing anywhere  -> "none": no local data and no cloud copy.
+// A pending flag with no local data to push falls through to the pull rules
+// (there is nothing to upload, so the cloud copy — if any — is the truth).
+function resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, hasLocalData, hasCloudData = true }) {
+    const localTs = typeof localUpdatedAt === "number" && Number.isFinite(localUpdatedAt) ? localUpdatedAt : 0;
+    const cloudTs = typeof cloudUpdatedAt === "number" && Number.isFinite(cloudUpdatedAt) ? cloudUpdatedAt : 0;
+    if (hasPendingPush && hasLocalData)
+        return "push";
+    if (!hasLocalData && !hasCloudData)
+        return "none";
+    if (!hasLocalData)
+        return "pull";
+    if (localTs > cloudTs)
+        return "push";
+    return "pull";
+}
 const MAX_TASKS = 10;
 const BN_WEEKDAY_SHORT = ["রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"];
 /* ---------------- helpers ---------------- */
@@ -1048,7 +1084,8 @@ function App() {
         readNoticeIds,
         readDailyMessageIds,
         dismissedDailyMessageIds,
-        completedAdminTaskIds }, overrides)), [transactions, budget, tasks, specialDays, debts, expenseCats, incomeCats, categoryBudgets, accountOpening, transfers, profileName, familyMembers, bazarItems, taxes, userAccounts, auditLog, readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds, persist]);
+        completedAdminTaskIds,
+        updatedAt: Date.now() }, overrides)), [transactions, budget, tasks, specialDays, debts, expenseCats, incomeCats, categoryBudgets, accountOpening, transfers, profileName, familyMembers, bazarItems, taxes, userAccounts, auditLog, readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds, persist]);
     // pin / theme / autoSync only — deliberately NOT part of persistAll, since
     // these belong to the device, not to whichever account is signed in
     const [autoSync, setAutoSync] = useState(true);
@@ -1371,24 +1408,61 @@ function App() {
         setLoaded(true);
         return true;
     }, [applyUserData, loadIdentityData]);
-    // Pulls the cloud copy for a signed-in user and applies it; if the cloud
-    // has nothing yet but this device has local data, pushes the local data
-    // up instead. Marks the identity as synced for this session.
+    // Pulls the cloud copy for a signed-in user and applies it — but only
+    // when the cloud copy is actually the newer one (see
+    // resolveSyncDirection). If a local mutation is still owed a push (the
+    // durable pending-sync flag is set, e.g. the app was closed inside the
+    // 1.5s push debounce right after a delete) or the local blob is newer,
+    // the local data is pushed up instead, so a delete can never be undone
+    // by the older cloud copy. If the cloud has nothing yet but this device
+    // has local data, pushes the local data up instead. Marks the identity
+    // as synced for this session.
     const pullCloudFor = useCallback(async (fbUser) => {
         try {
             setSyncStatus("syncing");
+            const localData = await loadIdentityData(fbUser.uid);
             const cloudData = await window.FB.loadCloudData(fbUser.uid);
-            if (cloudData) {
+            // old local blobs carry no updatedAt — treat them as unknown
+            // (0), never as newer than the cloud copy
+            const localUpdatedAt = localData && typeof localData.updatedAt === "number" ? localData.updatedAt : 0;
+            const cloudUpdatedAt = cloudData && typeof cloudData.updatedAt === "number" ? cloudData.updatedAt : 0;
+            let hasPendingPush = false;
+            try {
+                const pendingRes = await window.storage.get(pendingSyncKey(fbUser.uid));
+                hasPendingPush = !!(pendingRes && pendingRes.value);
+            }
+            catch (e) {
+                // flag unreadable — fall through to the timestamp rules
+            }
+            const direction = resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, hasLocalData: !!localData, hasCloudData: !!cloudData });
+            if (direction === "push") {
+                // KNOWN LIMIT: whole-blob last-write-wins — if a second
+                // device edited the same account meanwhile, this push
+                // overwrites those edits; there is no merge here. (Same
+                // limit applies to every other push in this file.)
+                await window.FB.saveCloudData(fbUser.uid, localData);
+                window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
+            }
+            else if (direction === "pull" && cloudData) {
+                // ADDITION A (this incident, 2026-12-11): a pull can still
+                // replace local data — e.g. a legacy blob with no updatedAt
+                // is treated as unknown (0), so the cloud copy wins even
+                // when the phone holds newer entries. Stash the local blob
+                // under a dated backup key FIRST, so an overwrite is
+                // recoverable instead of silently lost. Best-effort: a
+                // storage failure must never block the pull.
+                if (localData) {
+                    window.storage.set(`hisabkhata-data-backup-v1:${fbUser.uid}:${Date.now()}`, JSON.stringify(localData)).catch(() => { });
+                }
                 applyUserData(cloudData);
                 window.storage.set(userDataKey(fbUser.uid), JSON.stringify(cloudData)).catch(() => { });
             }
-            else {
-                const localData = await loadIdentityData(fbUser.uid);
-                if (localData) {
-                    // first time this account has synced from this device —
-                    // push its existing local data up rather than losing it
-                    await window.FB.saveCloudData(fbUser.uid, localData);
-                }
+            else if (!cloudData && localData) {
+                // no cloud copy at all and nothing to pull — first time this
+                // account has synced from this device: push its existing
+                // local data up rather than losing it
+                await window.FB.saveCloudData(fbUser.uid, localData);
+                window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
             }
             setSyncStatus("synced");
             setLastSyncedAt(Date.now());
@@ -1756,6 +1830,14 @@ function App() {
             return;
         }
         localUpdatedAtRef.current = Date.now();
+        // a push is now owed: mark it durably (per identity) BEFORE the
+        // 1.5s debounce below, so closing the app inside that window can
+        // no longer lose the mutation — the next open sees the flag and
+        // pushes local up instead of pulling the older cloud copy over it.
+        // Fire-and-forget: a storage failure must never block the push.
+        // NOT set for a suppressed push (early return above) — a suppressed
+        // push owes nothing. Deliberately NOT cleared on logout.
+        window.storage.set(pendingSyncKey(user.uid), String(Date.now())).catch(() => { });
         if (!isOnline) {
             // no point even trying — queue it and let the reconnect effect
             // below retry automatically the moment the connection is back
@@ -1767,7 +1849,12 @@ function App() {
         setSyncStatus("syncing");
         cloudPushTimer.current = setTimeout(async () => {
             try {
+                // KNOWN LIMIT: whole-blob last-write-wins — this overwrites
+                // the entire cloud document, so if a second device edited
+                // the same account in the meantime, those edits are lost.
+                // There is no merge; fixing that needs per-record sync.
                 await window.FB.saveCloudData(user.uid, data);
+                window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
                 setSyncStatus("synced");
                 setLastSyncedAt(Date.now());
                 setPendingChanges(0);
@@ -1815,6 +1902,7 @@ function App() {
                 familyMembers, bazarItems, taxes, userAccounts, auditLog,
                 readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds,
             });
+            window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
             setSyncStatus("synced");
             setLastSyncedAt(Date.now());
             setPendingChanges(0);
@@ -1844,6 +1932,8 @@ function App() {
                 const nextLog = appendAudit(cloudData.auditLog || [], `ক্লাউড থেকে পুনরুদ্ধার করা হয়েছে`);
                 applyUserData(Object.assign(Object.assign({}, cloudData), { auditLog: nextLog }));
                 window.storage.set(userDataKey(user.uid), JSON.stringify(Object.assign(Object.assign({}, cloudData), { auditLog: nextLog }))).catch(() => { });
+                // local now equals the cloud copy, so no push is owed
+                window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
                 setPendingChanges(0);
             }
             setSyncStatus("synced");
