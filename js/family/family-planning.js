@@ -76,8 +76,6 @@
     if (!kids) return null;
     return h("svg", { width: s, height: s, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", style: { flexShrink: 0 } }, kids);
   }
-  // পেমেন্ট মাধ্যমের লেখা → মাধ্যমের চাবি (FPCore.PAYMENT_METHODS-এর লেখাগুলো)।
-  const FP_METHOD_BY_LABEL = { "নগদ": "cash", "বিকাশ": "bkash", "নগদ (Nagad)": "nagad", "রকেট": "rocket", "ব্যাংক ট্রান্সফার": "bank", "অন্যান্য": null };
   // "m:cash" / "a:<id>" → লোগো + নাম। নামের অ্যাকাউন্টের ক্ষেত্রে wallet.options-এর
   // লেখা (নাম) দিয়ে providerOf মেলায়। MethodIcon/AccountLogo app.js-এর — রেন্ডারের
   // সময় (call time) পাওয়া যায়, debts.js-এর selIcon-এর মতোই।
@@ -90,11 +88,6 @@
     const m = METHODS.find((x) => x.key === sel.slice(2));
     if (!m) return null;
     return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(MethodIcon, { methodKey: m.key, label: o.label, size: 20 }), o.label);
-  }
-  function fpMethodIcon(label) {
-    const key = FP_METHOD_BY_LABEL[label];
-    if (!key) return null;
-    return h("span", { style: { display: "inline-flex", alignItems: "center", gap: 6 } }, h(MethodIcon, { methodKey: key, label, size: 20 }), label);
   }
   function FPActionRow({ icon, label, onClick }) {
     return h("button", { onClick, style: { display: "flex", width: "100%", alignItems: "center", gap: 10, background: "none", border: "none", borderBottom: "1px solid var(--hk-border-light)", padding: "11px 0", color: "var(--hk-text)", fontFamily: F, textAlign: "left", fontSize: 14 } },
@@ -386,7 +379,12 @@
     const plan = (ctx.fam.plans || []).find((p) => p.id === planId);
     const [claimedAmount, setClaimedAmount] = useState("");
     const [date, setDate] = useState(today());
-    const [paymentMethod, setPaymentMethod] = useState(FPCore.PAYMENT_METHODS[0]);
+    // পেমেন্ট মাধ্যমের আলাদা বাক্স নেই — নিচের অ্যাকাউন্ট-বাক্সটাই "পেমেন্ট মাধ্যম":
+    // টাকা কোথা থেকে কাটবে সেটাই মাধ্যম ঠিক করে, তাই দুটো বাক্স শুধু গোলমাল করত
+    // (মাধ্যম "বিকাশ" + অ্যাকাউন্ট "ক্যাশ" বাছলেও ফর্ম মেনে নিত, টাকা কাটত ক্যাশ
+    // থেকে কিন্তু রেকর্ডে লিখত বিকাশ)। মাধ্যমের নাম সংরক্ষণের সময় payAccount
+    // থেকে বের করা হয় (FPCore.paymentMethodOfPayAccount) — আগের রেকর্ড আর
+    // তালিকার দেখানো একই থাকে।
     // কোন অ্যাকাউন্ট থেকে টাকা যাবে (মালিকের অনুমোদন পেলে মূল ব্যালেন্স থেকে এখান থেকেই কাটবে)
     const wallet = ctx.wallet || null;
     // N2: Planning-এ ব্যাংক অ্যাকাউন্ট থাকে না — planningOptions-ই বাছাইয়ের তালিকা
@@ -398,8 +396,7 @@
     const slow = useSlowFlag(busy);
     // B9: কোনো ঘর ঠিক করলেই পুরোনো ভুলের লেখা সাথে সাথে চলে যায়
     const clearErrors = () => { if (errors.length) setErrors([]); };
-    // বাছাই করা মাধ্যম/অ্যাকাউন্টের লোগো — payOptions (ব্যাংক বাদ, N2) দিয়ে মেলায়
-    const pmIcon = fpMethodIcon(paymentMethod);
+    // বাছাই করা অ্যাকাউন্টের লোগো — payOptions (ব্যাংক বাদ, N2) দিয়ে মেলায়
     const paIcon = wallet ? fpSelIcon(payAccount, payOptions) : null;
     if (!plan) return h(Sheet, { title: "অবদান যোগ করুন", onClose: close }, h(Empty, { icon: "🏠", title: "পাওয়া যায়নি", text: "" }));
     // A2: লেখার সময়ই ব্যালেন্স/শূন্য/অ্যাকাউন্ট যাচাই — জমা বোতাম চাপার অপেক্ষা নয়
@@ -409,7 +406,7 @@
       if (!v.ok) { setErrors(v.errors); return; }
       setErrors([]); setBusy(true);
       try {
-        await window.FB.addContribution(ctx.familyId, plan.id, { claimedAmount: v.claimedAmount, date, paymentMethod, payAccount, note }, ctx.uid, ctx.me.name);
+        await window.FB.addContribution(ctx.familyId, plan.id, { claimedAmount: v.claimedAmount, date, paymentMethod: FPCore.paymentMethodOfPayAccount(payAccount, payOptions), payAccount, note }, ctx.uid, ctx.me.name);
         ctx.toast("অবদান জমা দেওয়া হয়েছে — যাচাইয়ের অপেক্ষায়"); close();
       } catch (e) { setErrors([friendlyError(e)]); } finally { setBusy(false); }
     };
@@ -427,10 +424,7 @@
       h("input", { style: S.input, inputMode: "decimal", autoFocus: true, value: claimedAmount, onChange: (e) => { setClaimedAmount(e.target.value); clearErrors(); } }),
       h("label", { style: S.label }, "তারিখ *"),
       h(FPDateField, { value: date, label: "তারিখ", max: today(), onChange: (v) => { setDate(v); clearErrors(); } }),
-      h("label", { style: S.label }, "পেমেন্ট মাধ্যম"),
-      h("select", { style: S.input, value: paymentMethod, onChange: (e) => { setPaymentMethod(e.target.value); clearErrors(); } }, FPCore.PAYMENT_METHODS.map((m) => h("option", { key: m, value: m }, FPCore.paymentMethodLabel(m)))),
-      pmIcon && h("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--hk-text-muted)", marginTop: 4, marginBottom: 8 } }, "বেছে নেওয়া হয়েছে: ", pmIcon),
-      wallet && h("label", { style: S.label }, "কোন অ্যাকাউন্ট থেকে টাকা যাবে"),
+      wallet && h("label", { style: S.label }, "পেমেন্ট মাধ্যম"),
       wallet && h("select", { style: S.input, value: payAccount, onChange: (e) => { setPayAccount(e.target.value); clearErrors(); } }, payOptions.map((o) => h("option", { key: o.value, value: o.value }, `${o.label} — ব্যালেন্স ৳${bn(o.balance)}`))),
       paIcon && h("div", { style: { display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--hk-text-muted)", marginTop: 4, marginBottom: 8 } }, "বেছে নেওয়া হয়েছে: ", paIcon),
       h("div", { style: Object.assign({}, S.muted, { fontSize: 12, marginBottom: 10 }) }, "ℹ️ মালিক যাচাই করলেই তবে আপনার অ্যাকাউন্ট থেকে টাকা কাটবে — যাচাইয়ের আগে টাকা কাটবে না।"),

@@ -112,6 +112,25 @@
     "অন্যান্য": "অন্যান্য",
   };
   function paymentMethodLabel(m) { return PAYMENT_METHOD_LABELS[m] || m || ""; }
+  // payAccount ("m:cash" | "a:<id>") -> PAYMENT_METHODS value. The contribution
+  // form has only ONE selector now (the account, labelled "পেমেন্ট মাধ্যম") —
+  // the method is derived from it at save time, so the stored record and the
+  // list display keep working exactly as before. A named account is matched
+  // by its name hints (বিকাশ/নগদ/রকেট), the same words providerOf uses.
+  const PAY_METHOD_OF_GENERIC = { cash: "ক্যাশ", bkash: "বিকাশ", nagad: "নগদ (Nagad)", rocket: "রকেট", bank: "ব্যাংক ট্রান্সফার" };
+  function paymentMethodOfPayAccount(payAccount, payOptions) {
+    const v = String(payAccount || "");
+    if (v.indexOf("m:") === 0) return PAY_METHOD_OF_GENERIC[v.slice(2)] || "অন্যান্য";
+    if (v.indexOf("a:") === 0) {
+      const o = (payOptions || []).find((x) => x.value === v);
+      const name = String((o && o.label) || "").toLowerCase();
+      if (name.indexOf("bkash") !== -1 || name.indexOf("বিকাশ") !== -1) return "বিকাশ";
+      if (name.indexOf("nagad") !== -1 || name.indexOf("নগদ") !== -1) return "নগদ (Nagad)";
+      if (name.indexOf("rocket") !== -1 || name.indexOf("রকেট") !== -1) return "রকেট";
+      return "অন্যান্য";
+    }
+    return "অন্যান্য";
+  }
   const CONTRIBUTION_MODES = [
     { key: "monthly", label: "মাসিক", hint: "প্রতি মাসে একবার করে জমা দিতে হবে" },
     { key: "once", label: "একবারে", hint: "পুরো টাকা একবারেই জমা দিতে হবে" },
@@ -418,7 +437,7 @@
 
   return {
     PLAN_TYPES, PLAN_TYPE_MAP, PLAN_STATUS, PLAN_STATUS_LABEL, STATUS_TAB_GROUPS,
-    CONTRIBUTION_STATUS, CONTRIBUTION_STATUS_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABELS, paymentMethodLabel, CONTRIBUTION_MODES, PARTICIPANT_MODES, EXPENSE_STATUS,
+    CONTRIBUTION_STATUS, CONTRIBUTION_STATUS_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABELS, paymentMethodLabel, paymentMethodOfPayAccount, CONTRIBUTION_MODES, PARTICIPANT_MODES, EXPENSE_STATUS,
     isOwnerRole, canApprovePlan, canCreatePlan, canContribute, isViewerRole,
     plan, contribution, expense, auditEntry, appendPlanAudit,
     validatePlanDraft, validateContributionDraft, validateExpenseDraft,

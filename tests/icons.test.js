@@ -156,7 +156,7 @@ check(!appSrc.includes("ACCOUNT_ICONS"), "ACCOUNT_ICONS (coloured-circle emoji) 
 const searchSrc = fs.readFileSync(path.join(__dirname, "..", "js", "app", "reports-search.js"), "utf8");
 check(searchSrc.includes("React.createElement(MethodIcon, { methodKey: m.key"), "search quick-filter chips must use MethodIcon");
 const swSrc = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8");
-check(swSrc.includes('hisab-khata-v48'), "service worker cache must be v48 (live is already v47, so v48 forces phones to fetch the new JS)");
+check(swSrc.includes('hisab-khata-v49'), "service worker cache must be v49 (live is already v48, so v49 forces phones to fetch the new JS)");
 
 /* ---------------- load the real Icon + ICON_PATHS from app.js ---------------- */
 const iconPathsStart = appSrc.indexOf("const ICON_PATHS = {");
@@ -200,7 +200,11 @@ check(find(amexTree, (n) => n.host === "img" && n.props.src === "assets/logos/am
 
 /* ---------------- items 1+8: Planning contribution form + action rows ---------------- */
 const planningSrc = fs.readFileSync(path.join(__dirname, "..", "js", "family", "family-planning.js"), "utf8");
-check(planningSrc.includes("const pmIcon = fpMethodIcon(paymentMethod);"), "planning contribution form must resolve the payment-method logo");
+check(!planningSrc.includes("const pmIcon = fpMethodIcon(paymentMethod);"), "planning contribution form must not have a separate payment-method selector any more (one selector: the account, labelled পেমেন্ট মাধ্যম)");
+check(!planningSrc.includes("setPaymentMethod"), "planning contribution form must not keep paymentMethod state — the method is derived at save time");
+check(planningSrc.includes('h("label", { style: S.label }, "পেমেন্ট মাধ্যম")'), "planning contribution form's only payment field must be labelled পেমেন্ট মাধ্যম");
+check(planningSrc.includes("FPCore.paymentMethodOfPayAccount(payAccount, payOptions)"), "planning contribution form must derive the stored method from the chosen account at save time");
+check(!planningSrc.includes('h("label", { style: S.label }, "কোন অ্যাকাউন্ট থেকে টাকা যাবে")'), "planning contribution form must not show the old 'কোন অ্যাকাউন্ট থেকে টাকা যাবে' label any more");
 check(planningSrc.includes("const paIcon = wallet ? fpSelIcon(payAccount, payOptions) : null;"), "planning contribution form must resolve the pay-account logo from payOptions (bank-filtered)");
 check(planningSrc.includes("h(FPMark, { name: icon, size: 18 })"), "planning action rows must render FPMark");
 check(planningSrc.includes('{ icon: "people", label: "সদস্যদের অবদান"'), "planning members row must use the people mark");

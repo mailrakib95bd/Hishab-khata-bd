@@ -349,6 +349,37 @@ t("paymentMethodLabel keeps old stored values readable (নগদ stored = cash)
   assert.strictEqual(C.paymentMethodLabel(""), "");
 });
 
+console.log("single payment selector — method derived from the chosen account");
+t("generic payAccounts map to their PAYMENT_METHODS values", () => {
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:cash"), "ক্যাশ");
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:bkash"), "বিকাশ");
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:nagad"), "নগদ (Nagad)");
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:rocket"), "রকেট");
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:bank"), "ব্যাংক ট্রান্সফার");
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:card"), "অন্যান্য");
+  assert.strictEqual(C.paymentMethodOfPayAccount("m:other"), "অন্যান্য");
+});
+t("named accounts resolve by name hint — বিকাশ পার্সোনাল, নগদ ২, Rocket", () => {
+  const opts = [
+    { value: "a:1", label: "বিকাশ পার্সোনাল", balance: 1000 },
+    { value: "a:2", label: "নগদ ২", balance: 1000 },
+    { value: "a:3", label: "Rocket", balance: 1000 },
+    { value: "a:4", label: "আমার ওয়ালেট", balance: 1000 },
+  ];
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:1", opts), "বিকাশ");
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:2", opts), "নগদ (Nagad)");
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:3", opts), "রকেট");
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:4", opts), "অন্যান্য");
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:1", opts), C.paymentMethodOfPayAccount("m:bkash"), "named bkash account and generic bkash must store the same method");
+});
+t("unknown / missing payAccount never crashes — always 'অন্যান্য'", () => {
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:9", []), "অন্যান্য");
+  assert.strictEqual(C.paymentMethodOfPayAccount("a:9"), "অন্যান্য");
+  assert.strictEqual(C.paymentMethodOfPayAccount(""), "অন্যান্য");
+  assert.strictEqual(C.paymentMethodOfPayAccount(null), "অন্যান্য");
+  assert.strictEqual(C.paymentMethodOfPayAccount(undefined), "অন্যান্য");
+});
+
 console.log("B8 — date fields: typing, paste and calendar picks (card 1)");
 t("parseDateInput accepts DD/MM/YYYY, DD-MM-YYYY and YYYY-MM-DD, Bengali digits included", () => {
   assert.strictEqual(C.parseDateInput("30/06/2027"), "2027-06-30");
