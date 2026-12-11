@@ -156,7 +156,7 @@ check(!appSrc.includes("ACCOUNT_ICONS"), "ACCOUNT_ICONS (coloured-circle emoji) 
 const searchSrc = fs.readFileSync(path.join(__dirname, "..", "js", "app", "reports-search.js"), "utf8");
 check(searchSrc.includes("React.createElement(MethodIcon, { methodKey: m.key"), "search quick-filter chips must use MethodIcon");
 const swSrc = fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8");
-check(swSrc.includes('hisab-khata-v49'), "service worker cache must be v49 (live is already v48, so v49 forces phones to fetch the new JS)");
+check(swSrc.includes('hisab-khata-v50'), "service worker cache must be v50 (live is already v49, so v50 forces phones to fetch the new JS)");
 
 /* ---------------- load the real Icon + ICON_PATHS from app.js ---------------- */
 const iconPathsStart = appSrc.indexOf("const ICON_PATHS = {");
