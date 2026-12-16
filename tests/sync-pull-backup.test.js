@@ -66,6 +66,7 @@ const sandbox = {
   loadedIdentityRef: { current: null },
   syncedIdentityRef: { current: null },
   suppressNextPush: { current: false },
+  pushSeqRef: { current: 0 },
   localUpdatedAtRef: { current: 0 },
   cloudPushTimer: { current: null },
   manualSyncRef: { current: null },
@@ -102,10 +103,10 @@ const pieces = [
   sliceOf('const STORAGE_KEY = ', '\n'),
   sliceOf('function userDataKey(identity) {', '\n}'),
   sliceOf('function pendingSyncKey(uid) {', '\n}'),
-  sliceOf('function resolveSyncDirection({', '    return "pull";\n}'),
+  sliceOf('function resolveSyncDirection({', '        syncInFlightCount--;\n    }\n}'),
   sliceOf('const loadIdentityData = useCallback(async (identity) => {', '\n    }, []);'),
   sliceOf('const applyUserData = useCallback((data) => {', '\n    }, []);'),
-  sliceOf('const pullCloudFor = useCallback(async (fbUser) => {', '\n    }, [applyUserData, loadIdentityData]);'),
+  sliceOf('const pullCloudFor = useCallback(async (fbUser, opts) => {', '\n    }, [applyUserData, loadIdentityData]);'),
 ];
 vm.runInContext(pieces.join("\n") + "\nthis.__fns = { pullCloudFor };", sandbox);
 const { pullCloudFor } = sandbox.__fns;
