@@ -34,7 +34,7 @@ import {
   getDoc,
   setDoc as _setDoc,
   collection,
-  getDocs,
+  getDocs as _getDocs,
   updateDoc as _updateDoc,
   deleteDoc as _deleteDoc,
   query,
@@ -120,6 +120,25 @@ function strict(p, ms = 20000) {
     const t = setTimeout(() => reject(Object.assign(new Error("সার্ভার সাড়া দিচ্ছে না — ইন্টারনেট দেখে আবার চেষ্টা করুন"), { code: "timeout" })), ms);
     p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
   });
+}
+// Every one-shot collection read goes through here. A plain getDocs() can wait
+// forever when the server never answers (blocked/slow network, exhausted quota,
+// WebView long-polling stuck) — the family screen then showed "loading" for ever
+// with no error and no retry. Now: ask the server with a 12s limit; if it does
+// not answer, fall back to the device's saved copy; with neither, a clear error.
+async function getDocs(q) {
+  try {
+    return await strict(FSNS.getDocsFromServer ? FSNS.getDocsFromServer(q) : _getDocs(q), 12000);
+  } catch (e) {
+    if (e && e.code === "permission-denied") throw e;
+    try {
+      if (FSNS.getDocsFromCache) {
+        const c = await FSNS.getDocsFromCache(q);
+        if (c && !c.empty) return c;
+      }
+    } catch (e2) { /* no saved copy */ }
+    throw e;
+  }
 }
 const setDoc = (...a) => settle(_setDoc(...a));
 const updateDoc = (...a) => settle(_updateDoc(...a));
