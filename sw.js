@@ -10,7 +10,8 @@
 // (pending-sync ফ্ল্যাগ + updatedAt তুলনা; পুলের আগে লোকাল ব্যাকআপ স্ট্যাশ)।
 // v51 সিঙ্ক-পুশ যাচাই — সার্ভারের নিশ্চিতকরণ + read-back ছাড়া "সিঙ্ক সম্পন্ন" নয়;
 // রিস্টোরে নতুন updatedAt + pending-sync ফ্ল্যাগ (নীরব পুশ-ব্যর্থতার ঠিক)।
-const CACHE_NAME = "hisab-khata-v51";
+// v52 টু-ওয়ে মার্জ সিঙ্ক (ওয়েব↔অ্যাপ), পর্যায়ক্রমিক রিফ্রেশ, ফ্যামিলি লোডিং টাইমআউট।
+const CACHE_NAME = "hisab-khata-v52";
 const CORE_ASSETS = [
   "./index.html",
   "./manifest.json",
