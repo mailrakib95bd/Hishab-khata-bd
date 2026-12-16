@@ -352,7 +352,15 @@
         if (dead) return;
         setFam((f) => Object.assign({}, f, { shopLists }));
       }) : () => {};
-      return () => { dead = true; unsubMembers(); unsubPlans(); unsubCats(); unsubShop(); };
+      // If the server never answers, the saved (cache) snapshot can arrive with no
+      // member list and the screen would say "loading" for ever: after 15s show
+      // an error with a retry button instead. A later real snapshot clears it.
+      const watchdog = setTimeout(() => {
+        if (dead) return;
+        setFam((f) => (f.members.some((m) => m.uid === uid) ? f : Object.assign({}, f, { loading: false, error: "সার্ভার থেকে পরিবারের তথ্য আনা যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।" })));
+      }, 15000);
+      if (watchdog && watchdog.unref) watchdog.unref();
+      return () => { dead = true; clearTimeout(watchdog); unsubMembers(); unsubPlans(); unsubCats(); unsubShop(); };
     }, [activeId]);
 
     const myMember = fam.members.find((m) => m.uid === uid) || null;
