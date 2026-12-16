@@ -652,9 +652,24 @@ function pendingSyncKey(uid) {
 //   nothing anywhere  -> "none": no local data and no cloud copy.
 // A pending flag with no local data to push falls through to the pull rules
 // (there is nothing to upload, so the cloud copy — if any — is the truth).
-function resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, hasLocalData, hasCloudData = true }) {
+function resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, hasLocalData, hasCloudData = true, hasBase = false, localDirty = false, cloudChanged = false }) {
     const localTs = typeof localUpdatedAt === "number" && Number.isFinite(localUpdatedAt) ? localUpdatedAt : 0;
     const cloudTs = typeof cloudUpdatedAt === "number" && Number.isFinite(cloudUpdatedAt) ? cloudUpdatedAt : 0;
+    // v52: when this device remembers the last copy it KNEW was in sync with
+    // the cloud (the "base"), decide by what actually changed since then —
+    // never by comparing device clocks (a phone and a laptop rarely agree,
+    // which made one side always "win" and wipe the other's entries).
+    //   only this device changed -> "push"; only the cloud changed -> "pull";
+    //   both changed -> "merge" (3-way, per record); neither -> "same".
+    if (hasBase && hasLocalData && hasCloudData) {
+        if (localDirty && cloudChanged)
+            return "merge";
+        if (localDirty)
+            return "push";
+        if (cloudChanged)
+            return "pull";
+        return "same";
+    }
     if (hasPendingPush && hasLocalData)
         return "push";
     if (!hasLocalData && !hasCloudData)
@@ -664,6 +679,157 @@ function resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, 
     if (localTs > cloudTs)
         return "push";
     return "pull";
+}
+// ---------------------------------------------------------------------
+// v52 — 3-way merge sync.
+// The whole account used to be ONE blob, last-write-wins: whichever device
+// pushed last replaced the other device's entries, and a device only pulled
+// once per open — so web and app never converged and balances flipped.
+// Now every push/pull merges per record (by id) against the "base" — the
+// last copy this device knew was identical to the cloud:
+//   * only one side changed a record      -> that side's version
+//   * one side deleted, other unchanged   -> deleted (stays deleted)
+//   * one side deleted, other edited      -> the edit is kept
+//   * both edited the same record         -> field by field; this device wins a true tie
+// ---------------------------------------------------------------------
+function syncBaseKey(uid) {
+    return `hisabkhata-sync-base-v1:${uid}`;
+}
+let syncInFlightCount = 0; // pushes/pulls running right now (the periodic refresh waits for 0)
+function syncStrip(d) {
+    if (!d || typeof d !== "object" || Array.isArray(d))
+        return d;
+    const o = Object.assign({}, d);
+    delete o.updatedAt;
+    return o;
+}
+function syncCanon(v) {
+    if (Array.isArray(v))
+        return v.map(syncCanon);
+    if (v && typeof v === "object") {
+        const o = {};
+        Object.keys(v).sort().forEach((k) => { if (v[k] !== undefined)
+            o[k] = syncCanon(v[k]); });
+        return o;
+    }
+    return v;
+}
+function syncEqual(a, b) {
+    return JSON.stringify(syncCanon(a)) === JSON.stringify(syncCanon(b));
+}
+function syncItemKey(x) {
+    if (x && typeof x === "object")
+        return x.id !== undefined && x.id !== null ? "id:" + x.id : "j:" + JSON.stringify(syncCanon(x));
+    return "p:" + typeof x + ":" + String(x);
+}
+function syncMergeArray(base, local, cloud) {
+    const mk = (arr) => { const m = new Map(); arr.forEach((x) => { const k = syncItemKey(x); if (!m.has(k))
+        m.set(k, x); }); return m; };
+    const B = mk(base), L = mk(local), C = mk(cloud);
+    const out = [];
+    C.forEach((cv, k) => {
+        if (L.has(k))
+            out.push(syncMergeValue(B.get(k), L.get(k), cv));
+        else if (B.has(k)) {
+            if (!syncEqual(cv, B.get(k)))
+                out.push(cv); // this device deleted it, but the other side edited it meanwhile -> keep
+        }
+        else
+            out.push(cv); // added on the other device
+    });
+    L.forEach((lv, k) => {
+        if (C.has(k))
+            return;
+        if (B.has(k)) {
+            if (!syncEqual(lv, B.get(k)))
+                out.push(lv); // the other device deleted it, but this one edited it -> keep
+        }
+        else
+            out.push(lv); // added on this device
+    });
+    return out;
+}
+function syncMergeValue(base, local, cloud) {
+    if (syncEqual(local, cloud))
+        return local;
+    if (base !== undefined && syncEqual(local, base))
+        return cloud;
+    if (base !== undefined && syncEqual(cloud, base))
+        return local;
+    if (Array.isArray(local) && Array.isArray(cloud))
+        return syncMergeArray(Array.isArray(base) ? base : [], local, cloud);
+    const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+    if (isObj(local) && isObj(cloud)) {
+        const b = isObj(base) ? base : {};
+        const out = {};
+        new Set([...Object.keys(local), ...Object.keys(cloud), ...Object.keys(b)]).forEach((k) => {
+            const inL = k in local, inC = k in cloud, inB = k in b;
+            if (inL && inC)
+                out[k] = syncMergeValue(inB ? b[k] : undefined, local[k], cloud[k]);
+            else if (inL) {
+                if (!inB || !syncEqual(local[k], b[k]))
+                    out[k] = local[k];
+            }
+            else if (inC) {
+                if (!inB || !syncEqual(cloud[k], b[k]))
+                    out[k] = cloud[k];
+            }
+        });
+        return out;
+    }
+    return local; // plain value changed on both sides: this device's latest edit wins
+}
+// base may be null: both copies then count as "added" and are united.
+function mergeUserData(base, local, cloud) {
+    const merged = syncMergeValue(base ? syncStrip(base) : undefined, syncStrip(local) || {}, syncStrip(cloud) || {});
+    if (Array.isArray(merged.auditLog))
+        merged.auditLog = merged.auditLog.slice().sort((a, b) => ((a && a.ts) || 0) - ((b && b.ts) || 0));
+    return merged;
+}
+async function loadSyncBase(uid) {
+    try {
+        const r = await window.storage.get(syncBaseKey(uid));
+        if (r && r.value)
+            return JSON.parse(r.value);
+    }
+    catch (e) { }
+    return null;
+}
+function saveSyncBase(uid, data) {
+    return window.storage.set(syncBaseKey(uid), JSON.stringify(syncStrip(data))).catch(() => { });
+}
+// Pushes `data` to the cloud WITHOUT blindly overwriting what another device
+// pushed meanwhile: reads the server copy first and merges if it moved.
+// Throws (so the pending flag stays and the push is retried) when the cloud
+// copy can't be read or the write isn't verified. Returns { data, merged }
+// — `merged` true means `data` now also contains the other device's changes
+// and the caller should show it. Advancing the saved base is the CALLER's
+// job (only it knows whether the screen really shows the pushed copy).
+async function pushMergedToCloud(uid, data) {
+    syncInFlightCount++;
+    try {
+        const cloud = await window.FB.loadCloudData(uid);
+        let toPush = data, merged = false;
+        if (cloud) {
+            const base = await loadSyncBase(uid);
+            // no base yet (first sync with this scheme on this device): there is no
+            // way to tell "deleted here" from "added there", so keep the long-standing
+            // rule — this device's copy wins — and start tracking a base from now on.
+            const cloudChanged = base ? !syncEqual(syncStrip(cloud), syncStrip(base)) : false;
+            if (cloudChanged) {
+                toPush = mergeUserData(base, data, cloud);
+                merged = !syncEqual(syncStrip(toPush), syncStrip(data));
+            }
+        }
+        const cloudTs = cloud && typeof cloud.updatedAt === "number" ? cloud.updatedAt : 0;
+        const localTs = data && typeof data.updatedAt === "number" && Number.isFinite(data.updatedAt) ? data.updatedAt : 0;
+        toPush = Object.assign({}, toPush, { updatedAt: Math.max(Date.now(), localTs, cloudTs + 1) });
+        await window.FB.saveCloudData(uid, toPush);
+        return { data: toPush, merged };
+    }
+    finally {
+        syncInFlightCount--;
+    }
 }
 const MAX_TASKS = 10;
 const BN_WEEKDAY_SHORT = ["রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"];
@@ -1216,6 +1382,7 @@ function App() {
     const cloudPushTimer = useRef(null);
     const suppressNextPush = useRef(false);
     const localUpdatedAtRef = useRef(0);
+    const pushSeqRef = useRef(0); // newest scheduled push — an older, slower one must not overwrite newer edits on screen
     // track connectivity — used to show an "অফলাইন" state and to kick off an
     // automatic sync the moment the connection comes back, instead of making
     // the person remember to press "এখনই Sync করুন" themselves
@@ -1436,9 +1603,12 @@ function App() {
     // by the older cloud copy. If the cloud has nothing yet but this device
     // has local data, pushes the local data up instead. Marks the identity
     // as synced for this session.
-    const pullCloudFor = useCallback(async (fbUser) => {
+    const pullCloudFor = useCallback(async (fbUser, opts) => {
+        const quiet = !!(opts && opts.quiet); // periodic refresh: no "syncing" flicker
+        syncInFlightCount++;
         try {
-            setSyncStatus("syncing");
+            if (!quiet)
+                setSyncStatus("syncing");
             const localData = await loadIdentityData(fbUser.uid);
             const cloudData = await window.FB.loadCloudData(fbUser.uid);
             // old local blobs carry no updatedAt — treat them as unknown
@@ -1453,23 +1623,53 @@ function App() {
             catch (e) {
                 // flag unreadable — fall through to the timestamp rules
             }
-            const direction = resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, hasLocalData: !!localData, hasCloudData: !!cloudData });
-            if (direction === "push") {
-                // KNOWN LIMIT: whole-blob last-write-wins — if a second
-                // device edited the same account meanwhile, this push
-                // overwrites those edits; there is no merge here. (Same
-                // limit applies to every other push in this file.)
+            // v52: the last copy this device knew was identical to the cloud.
+            // With it the decision is "what changed since then", not a
+            // comparison of two device clocks.
+            const baseData = localData && cloudData ? await loadSyncBase(fbUser.uid) : null;
+            const hasBase = !!baseData;
+            const localDirty = hasBase ? !syncEqual(syncStrip(localData), syncStrip(baseData)) : false;
+            const cloudChanged = hasBase ? !syncEqual(syncStrip(cloudData), syncStrip(baseData)) : false;
+            const direction = resolveSyncDirection({ localUpdatedAt, cloudUpdatedAt, hasPendingPush, hasLocalData: !!localData, hasCloudData: !!cloudData, hasBase, localDirty, cloudChanged });
+            if (direction === "same") {
+                // nothing differs: a leftover pending flag is stale
+                window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
+            }
+            else if (direction === "merge") {
+                // BOTH this device and another one changed the account since the
+                // last sync: combine them record by record instead of letting
+                // either side overwrite the other.
+                window.storage.set(`hisabkhata-data-backup-v1:${fbUser.uid}:${Date.now()}`, JSON.stringify(localData)).catch(() => { });
+                const stamp = Math.max(Date.now(), localUpdatedAt + 1, cloudUpdatedAt + 1);
+                const mergedLocal = Object.assign(mergeUserData(baseData, localData, cloudData), { updatedAt: stamp });
+                window.storage.set(pendingSyncKey(fbUser.uid), String(stamp)).catch(() => { });
+                const res = await pushMergedToCloud(fbUser.uid, mergedLocal);
+                suppressNextPush.current = true;
+                applyUserData(res.data);
+                await window.storage.set(userDataKey(fbUser.uid), JSON.stringify(res.data)).catch(() => { });
+                await saveSyncBase(fbUser.uid, res.data);
+                window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
+            }
+            else if (direction === "push") {
                 // v51: re-stamp strictly newer than BOTH copies and persist
                 // locally before pushing, so the verified server copy wins
                 // the next open's timestamp comparison; clear the pending
                 // flag only after saveCloudData's server read-back passes.
                 // On failure the catch below shows "error" and the flag
                 // (set here) stays, so the push is retried next open.
+                // v52: the push itself re-reads the cloud copy and merges if
+                // another device moved it meanwhile (no blind overwrite).
                 const stamp = Math.max(Date.now(), localUpdatedAt + 1, cloudUpdatedAt + 1);
                 const toPush = Object.assign(Object.assign({}, localData), { updatedAt: stamp });
                 window.storage.set(pendingSyncKey(fbUser.uid), String(stamp)).catch(() => { });
                 await window.storage.set(userDataKey(fbUser.uid), JSON.stringify(toPush)).catch(() => { });
-                await window.FB.saveCloudData(fbUser.uid, toPush);
+                const res = await pushMergedToCloud(fbUser.uid, toPush);
+                if (res.merged) {
+                    suppressNextPush.current = true;
+                    applyUserData(res.data);
+                }
+                await window.storage.set(userDataKey(fbUser.uid), JSON.stringify(res.data)).catch(() => { });
+                await saveSyncBase(fbUser.uid, res.data);
                 window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
             }
             else if (direction === "pull" && cloudData) {
@@ -1483,8 +1683,14 @@ function App() {
                 if (localData) {
                     window.storage.set(`hisabkhata-data-backup-v1:${fbUser.uid}:${Date.now()}`, JSON.stringify(localData)).catch(() => { });
                 }
+                // periodic refresh: what was just pulled needs no push back
+                if (quiet)
+                    suppressNextPush.current = true;
                 applyUserData(cloudData);
                 window.storage.set(userDataKey(fbUser.uid), JSON.stringify(cloudData)).catch(() => { });
+                await saveSyncBase(fbUser.uid, cloudData);
+                // local now equals the cloud copy: no push is owed
+                window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
             }
             else if (!cloudData && localData) {
                 // no cloud copy at all and nothing to pull — first time this
@@ -1495,6 +1701,7 @@ function App() {
                 window.storage.set(pendingSyncKey(fbUser.uid), String(stamp)).catch(() => { });
                 await window.storage.set(userDataKey(fbUser.uid), JSON.stringify(toPush)).catch(() => { });
                 await window.FB.saveCloudData(fbUser.uid, toPush);
+                await saveSyncBase(fbUser.uid, toPush);
                 window.storage.delete(pendingSyncKey(fbUser.uid)).catch(() => { });
             }
             setSyncStatus("synced");
@@ -1505,6 +1712,9 @@ function App() {
         catch (e) {
             setSyncStatus("error");
             return false;
+        }
+        finally {
+            syncInFlightCount--;
         }
     }, [applyUserData, loadIdentityData]);
     const settleIdentity = useCallback(async (fbUser) => {
@@ -1885,14 +2095,28 @@ function App() {
         if (cloudPushTimer.current)
             clearTimeout(cloudPushTimer.current);
         setSyncStatus("syncing");
+        const myPushSeq = ++pushSeqRef.current;
         cloudPushTimer.current = setTimeout(async () => {
+            cloudPushTimer.current = null;
             try {
-                // KNOWN LIMIT: whole-blob last-write-wins — this overwrites
-                // the entire cloud document, so if a second device edited
-                // the same account in the meantime, those edits are lost.
-                // There is no merge; fixing that needs per-record sync.
-                await window.FB.saveCloudData(user.uid, data);
-                window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
+                // v52: re-reads the cloud copy first and merges when another
+                // device changed the account meanwhile — a push no longer
+                // overwrites the other device's entries.
+                const res = await pushMergedToCloud(user.uid, data);
+                const superseded = myPushSeq !== pushSeqRef.current;
+                if (res.merged && !superseded) {
+                    // the other device's changes are now part of this device too
+                    suppressNextPush.current = true;
+                    applyUserData(res.data);
+                    window.storage.set(userDataKey(user.uid), JSON.stringify(res.data)).catch(() => { });
+                }
+                // only advance the base to what the screen really shows: if
+                // this push was merged but newer edits arrived meanwhile,
+                // keep the old base so the next push merges again (harmless).
+                if (!res.merged || !superseded)
+                    saveSyncBase(user.uid, res.merged ? res.data : data);
+                if (!superseded)
+                    window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
                 setSyncStatus("synced");
                 setLastSyncedAt(Date.now());
                 setPendingChanges(0);
@@ -1936,13 +2160,21 @@ function App() {
             setSyncStatus("syncing");
             const stamp = Date.now();
             window.storage.set(pendingSyncKey(user.uid), String(stamp)).catch(() => { });
-            await window.FB.saveCloudData(user.uid, {
+            const local = {
                 transactions, budget, tasks, specialDays, debts, expenseCats, incomeCats,
                 categoryBudgets, accountOpening, transfers, profileName,
                 familyMembers, bazarItems, taxes, userAccounts, auditLog,
                 readNoticeIds, readDailyMessageIds, dismissedDailyMessageIds, completedAdminTaskIds,
                 updatedAt: stamp,
-            });
+            };
+            // v52: merges with whatever the other device pushed meanwhile
+            const res = await pushMergedToCloud(user.uid, local);
+            if (res.merged) {
+                suppressNextPush.current = true;
+                applyUserData(res.data);
+                window.storage.set(userDataKey(user.uid), JSON.stringify(res.data)).catch(() => { });
+            }
+            await saveSyncBase(user.uid, res.data);
             window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
             setSyncStatus("synced");
             setLastSyncedAt(Date.now());
@@ -1954,6 +2186,33 @@ function App() {
         }
     };
     manualSyncRef.current = manualSync;
+    // v52: the account used to be pulled ONCE per app open, so a change made
+    // on the other device (web <-> app) only showed after a full restart.
+    // Now the phone/browser re-checks the cloud when it comes to the
+    // foreground and once a minute while open (1 small read each time),
+    // merging in whatever the other device changed. Skipped while this
+    // device still has a push scheduled or running.
+    useEffect(() => {
+        if (!loaded || !user || !window.FB || !isOnline || !autoSync)
+            return undefined;
+        const tick = () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden")
+                return;
+            if (cloudPushTimer.current || pendingChangesRef.current > 0 || syncInFlightCount > 0)
+                return;
+            pullCloudFor(user, { quiet: true });
+        };
+        const id = setInterval(tick, 60000);
+        const onVis = () => { if (document.visibilityState === "visible")
+            tick(); };
+        document.addEventListener("visibilitychange", onVis);
+        window.addEventListener("focus", tick);
+        return () => {
+            clearInterval(id);
+            document.removeEventListener("visibilitychange", onVis);
+            window.removeEventListener("focus", tick);
+        };
+    }, [loaded, user, isOnline, autoSync, pullCloudFor]);
     // restoring overwrites local data, so if there are unsynced local edits
     // (pendingChanges > 0) this could silently discard them — the caller
     // (Settings UI) checks pendingChanges first and confirms with the person
@@ -1975,6 +2234,7 @@ function App() {
                 window.storage.set(userDataKey(user.uid), JSON.stringify(Object.assign(Object.assign({}, cloudData), { auditLog: nextLog }))).catch(() => { });
                 // local now equals the cloud copy, so no push is owed
                 window.storage.delete(pendingSyncKey(user.uid)).catch(() => { });
+                saveSyncBase(user.uid, Object.assign(Object.assign({}, cloudData), { auditLog: nextLog }));
                 setPendingChanges(0);
             }
             setSyncStatus("synced");
@@ -2344,7 +2604,7 @@ function App() {
             // pulling the uncleared cloud copy back) and sync shows error.
             window.storage.set(pendingSyncKey(user.uid), String(stamp)).catch(() => { });
             window.FB.saveCloudData(user.uid, Object.assign(Object.assign({}, cleared), { updatedAt: stamp }))
-                .then(() => { window.storage.delete(pendingSyncKey(user.uid)).catch(() => { }); })
+                .then(() => { window.storage.delete(pendingSyncKey(user.uid)).catch(() => { }); saveSyncBase(user.uid, Object.assign(Object.assign({}, cleared), { updatedAt: stamp })); })
                 .catch(() => { setSyncStatus("error"); setPendingChanges((n) => Math.max(n, 1)); });
         }
     };
